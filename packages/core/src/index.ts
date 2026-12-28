@@ -1,4 +1,9 @@
 export {
+  type CounterexampleOptions,
+  type CounterexampleResult,
+  findCounterexample,
+} from "./counterexample.js";
+export {
   type DialectId,
   effectDialectPreset,
   getDialectPreset,

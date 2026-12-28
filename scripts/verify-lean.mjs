@@ -8,6 +8,8 @@ const lakeProjects = [
   "examples/vanilla-ts",
   "examples/payments",
   "examples/effect-option",
+  "examples/effect-uai",
+  "examples/effect-distributed",
 ];
 
 const proofSuites = [
@@ -16,6 +18,8 @@ const proofSuites = [
   { verifiedDir: "examples/payments/src/verified", lakeDir: "examples/payments" },
   { verifiedDir: "packages/effect/lean/EffectLean", lakeDir: "packages/effect/lean" },
   { verifiedDir: "examples/effect-option/EffectOption", lakeDir: "examples/effect-option" },
+  { verifiedDir: "examples/effect-uai/src/verified", lakeDir: "examples/effect-uai" },
+  { verifiedDir: "examples/effect-distributed/src/verified", lakeDir: "examples/effect-distributed" },
 ];
 
 for (const dir of lakeProjects) {

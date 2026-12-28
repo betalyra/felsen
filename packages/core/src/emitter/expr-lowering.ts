@@ -261,6 +261,10 @@ export function emitBlock(stmts: ReadonlyArray<ts.Statement>, ctx: EmitContext):
       return `if ${cond} then\n${indent(thenBranch, 2)}\nelse\n${indent(elseBranch, 2)}`;
     }
 
+    if (ts.isBlock(head)) {
+      return yield* emitBlock([...head.statements, ...tail], ctx);
+    }
+
     if (ts.isSwitchStatement(head)) {
       return yield* emitSwitch(head, ctx);
     }
@@ -321,12 +325,15 @@ const emitSwitch = Effect.fnUntraced(function* (
       const variant = unionInfo?.variants.get(tag);
       const nextRewrites = new Map(ctx.fieldRewrites);
 
+      const bodyRawText = bodyStmts.map((s) => s.getText(ctx.sourceFile)).join("\n");
       const pattern =
         variant && variant.fields.length > 0
           ? `.${tag} ${variant.fields
               .map((f) => {
-                const binder = leanIdent(`${scrutineeSafe}_${f.name}`);
-                nextRewrites.set(`${scrutineeText}.${f.name}`, binder);
+                const rawRef = `${scrutineeText}.${f.name}`;
+                const used = bodyRawText.includes(rawRef);
+                const binder = used ? leanIdent(`${scrutineeSafe}_${f.name}`) : "_";
+                if (used) nextRewrites.set(rawRef, binder);
                 return binder;
               })
               .join(" ")}`
@@ -562,9 +569,23 @@ export function emitExpr(
       return yield* emitOptionMatch(optLean, expr.arguments[1]!, ctx);
     }
 
+    if (
+      ts.isNewExpression(expr) &&
+      ts.isIdentifier(expr.expression) &&
+      expr.expression.text === "Set" &&
+      expr.arguments &&
+      expr.arguments.length === 1
+    ) {
+      return yield* emitExpr(expr.arguments[0]!, ctx);
+    }
     if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
       const method = expr.expression.name.text;
       const recv = expr.expression.expression;
+      if (method === "has" && expr.arguments.length === 1) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        return `(${recvLean}.contains ${argLean})`;
+      }
       if (
         (method === "every" || method === "some" || method === "filter" || method === "map") &&
         expr.arguments.length === 1

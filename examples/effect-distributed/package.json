@@ -1,0 +1,26 @@
+{
+  "name": "@examples/effect-distributed",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint:verified": "tslean lint --dialect effect",
+    "ts2lean": "tslean emit --dialect effect",
+    "check:proofs": "tslean check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
+    "typecheck": "tsc --noEmit",
+    "lean:build": "lake build",
+    "test": "vitest run",
+    "verify": "pnpm lint:verified && pnpm typecheck && pnpm ts2lean && pnpm lean:build && pnpm check:proofs && pnpm test"
+  },
+  "dependencies": {
+    "effect": "^4.2.2"
+  },
+  "devDependencies": {
+    "@tslean/cli": "workspace:*",
+    "@tslean/core": "workspace:*",
+    "@tslean/effect": "workspace:*",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

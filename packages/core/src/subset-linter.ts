@@ -132,7 +132,15 @@ export function lintSourceFile(
       report(node, "no-number-type", "JS `number` (IEEE 754 float64) is forbidden in verified modules. Use `bigint` instead.");
     }
     if (ts.isNumericLiteral(node)) {
-      report(node, "no-number-type", `Numeric literal \`${node.getText(sourceFile)}\` is forbidden in verified modules. Use a bigint literal (e.g. \`${node.getText(sourceFile)}n\`).`);
+      const parent = node.parent;
+      const isLengthCompare =
+        parent !== undefined &&
+        ts.isBinaryExpression(parent) &&
+        ((ts.isPropertyAccessExpression(parent.left) && parent.left.name.text === "length") ||
+          (ts.isPropertyAccessExpression(parent.right) && parent.right.name.text === "length"));
+      if (!isLengthCompare) {
+        report(node, "no-number-type", `Numeric literal \`${node.getText(sourceFile)}\` is forbidden in verified modules. Use a bigint literal (e.g. \`${node.getText(sourceFile)}n\`).`);
+      }
     }
 
     if (node.kind === ts.SyntaxKind.NullKeyword) {

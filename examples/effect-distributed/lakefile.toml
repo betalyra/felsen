@@ -1,0 +1,12 @@
+name = "EffectDistributedExample"
+version = "0.1.0"
+defaultTargets = ["Proofs"]
+
+[[require]]
+name = "EffectLean"
+path = "../../packages/effect/lean"
+
+[[lean_lib]]
+name = "Proofs"
+srcDir = "src/verified"
+roots = ["WorkflowProofs", "ClusterProofs"]
