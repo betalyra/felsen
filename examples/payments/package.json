@@ -1,0 +1,25 @@
+{
+  "name": "@examples/payments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "lint:verified": "effect-lean lint",
+    "ts2lean": "effect-lean emit",
+    "typecheck": "tsc --noEmit",
+    "lean:build": "lake build",
+    "test": "vitest run",
+    "verify": "pnpm lint:verified && pnpm typecheck && pnpm ts2lean && pnpm lean:build && pnpm test"
+  },
+  "dependencies": {
+    "effect": "^4.2.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "effect-lean": "workspace:*",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.0",
+    "vitest": "^3.2.7"
+  }
+}

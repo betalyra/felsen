@@ -1,0 +1,5 @@
+node_modules/
+.lake/
+.effect-lean/
+dist/
+*.tsbuildinfo

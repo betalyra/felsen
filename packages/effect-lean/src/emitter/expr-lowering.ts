@@ -1,0 +1,630 @@
+import { Effect } from "effect";
+import ts from "typescript";
+import { type UnsupportedSyntaxError } from "../errors.js";
+import { formatParams, parseReturnType } from "./type-lowering.js";
+import {
+  type EmitContext,
+  type EmitEffect,
+  indent,
+  isNamespaceCall,
+  leanIdent,
+  propertyNameText,
+  type UnionInfo,
+  unsupported,
+  wrapArg,
+} from "./types.js";
+
+export const emitFunctionDecl = Effect.fnUntraced(function* (
+  stmt: ts.FunctionDeclaration,
+  baseCtx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const name = leanIdent(stmt.name!.text);
+  const paramsStr = yield* formatParams(stmt.parameters, baseCtx.sourceFile);
+  const ret = yield* parseReturnType(stmt.type, baseCtx.sourceFile);
+
+  const fnCtx: EmitContext = {
+    ...baseCtx,
+    effectMode: ret.mode,
+    inGenerator: false,
+    serviceProjections: ret.serviceProjections,
+    ...(ret.valueTypeName !== undefined ? { valueTypeName: ret.valueTypeName } : {}),
+    ...(ret.errorTypeName !== undefined ? { errorTypeName: ret.errorTypeName } : {}),
+  };
+
+  const body = yield* emitBlock(stmt.body!.statements, fnCtx);
+  const wrapped = ret.mode === "effectM" ? `fun env =>\n${indent(body, 2)}` : body;
+  const sig = paramsStr.length > 0 ? `${name} ${paramsStr}` : name;
+  return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}`;
+});
+
+export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
+  rawName: string,
+  fn: ts.ArrowFunction | ts.FunctionExpression,
+  baseCtx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const name = leanIdent(rawName);
+  const paramsStr = yield* formatParams(fn.parameters, baseCtx.sourceFile);
+  const ret = yield* parseReturnType(fn.type, baseCtx.sourceFile);
+
+  const fnCtx: EmitContext = {
+    ...baseCtx,
+    effectMode: ret.mode,
+    inGenerator: false,
+    serviceProjections: ret.serviceProjections,
+    ...(ret.valueTypeName !== undefined ? { valueTypeName: ret.valueTypeName } : {}),
+    ...(ret.errorTypeName !== undefined ? { errorTypeName: ret.errorTypeName } : {}),
+  };
+
+  const body = ts.isBlock(fn.body)
+    ? yield* emitBlock(fn.body.statements, fnCtx)
+    : yield* emitEffectfulExpr(fn.body, fnCtx);
+
+  const wrapped =
+    ret.mode === "effectM" && !body.startsWith("fun env =>")
+      ? `fun env =>\n${indent(body, 2)}`
+      : body;
+  const sig = paramsStr.length > 0 ? `${name} ${paramsStr}` : name;
+  return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}`;
+});
+
+export const emitEffectFnDecl = Effect.fnUntraced(function* (
+  rawName: string,
+  genFn: ts.FunctionExpression,
+  baseCtx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const name = leanIdent(rawName);
+  const paramsStr = yield* formatParams(genFn.parameters, baseCtx.sourceFile);
+  const ret = yield* parseReturnType(genFn.type, baseCtx.sourceFile);
+
+  const fnCtx: EmitContext = {
+    ...baseCtx,
+    effectMode: ret.mode,
+    inGenerator: true,
+    serviceProjections: ret.serviceProjections,
+    ...(ret.valueTypeName !== undefined ? { valueTypeName: ret.valueTypeName } : {}),
+    ...(ret.errorTypeName !== undefined ? { errorTypeName: ret.errorTypeName } : {}),
+  };
+
+  const body = yield* emitBlock(genFn.body.statements, fnCtx);
+  const wrapped = ret.mode === "effectM" ? `fun env =>\n${indent(body, 2)}` : body;
+  const sig = paramsStr.length > 0 ? `${name} ${paramsStr}` : name;
+  return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}`;
+});
+
+function isEffectGenCall(expr: ts.Expression): expr is ts.CallExpression {
+  if (!ts.isCallExpression(expr)) return false;
+  if (isNamespaceCall(expr, "Effect", "gen")) {
+    const arg = expr.arguments[0];
+    return Boolean(arg && ts.isFunctionExpression(arg) && arg.asteriskToken);
+  }
+  return false;
+}
+
+export function emitEffectfulExpr(expr: ts.Expression, ctx: EmitContext): EmitEffect<string> {
+  if (isEffectGenCall(expr)) {
+    const genFn = expr.arguments[0] as ts.FunctionExpression;
+    return emitBlock(genFn.body.statements, { ...ctx, inGenerator: true });
+  }
+  return emitExpr(expr, ctx);
+}
+
+export function emitBlock(stmts: ReadonlyArray<ts.Statement>, ctx: EmitContext): EmitEffect<string> {
+  return Effect.gen(function* () {
+    const [head, ...tail] = stmts;
+    if (!head) {
+      return ctx.effectMode === "pure" ? "()" : "Except.ok ()";
+    }
+
+    if (ts.isReturnStatement(head)) {
+      if (!head.expression) {
+        return ctx.effectMode === "pure" ? "()" : "Except.ok ()";
+      }
+      const expr = head.expression;
+      if (ts.isYieldExpression(expr) && expr.expression) {
+        return yield* emitExpr(expr.expression, ctx);
+      }
+      if (ctx.inGenerator) {
+        return `Except.ok (${yield* emitExpr(expr, ctx, ctx.valueTypeName)})`;
+      }
+      return yield* emitEffectfulExpr(expr, ctx);
+    }
+
+    if (ts.isVariableStatement(head)) {
+      const decl = head.declarationList.declarations[0];
+      if (!decl || !ts.isIdentifier(decl.name) || !decl.initializer) {
+        return yield* unsupported(ctx.sourceFile, head, "variable declaration");
+      }
+      const varName = leanIdent(decl.name.text);
+      const rest = yield* emitBlock(tail, ctx);
+
+      if (ts.isYieldExpression(decl.initializer) && decl.initializer.expression) {
+        const yielded = decl.initializer.expression;
+        if (ts.isIdentifier(yielded) && ctx.serviceTags.has(yielded.text)) {
+          const svcType = ctx.serviceTags.get(yielded.text)!;
+          const proj = ctx.serviceProjections.get(svcType) ?? "env";
+          return `let ${varName} := ${proj}\n${rest}`;
+        }
+        const rhs = yield* emitExpr(yielded, ctx);
+        return `match ${rhs} with\n| Except.error __err => Except.error __err\n| Except.ok ${varName} =>\n${indent(rest, 2)}`;
+      }
+
+      const rhs = yield* emitExpr(decl.initializer, ctx);
+      return `let ${varName} := ${rhs}\n${rest}`;
+    }
+
+    if (ts.isExpressionStatement(head)) {
+      if (ts.isYieldExpression(head.expression) && head.expression.expression) {
+        const rhs = yield* emitExpr(head.expression.expression, ctx);
+        const rest = yield* emitBlock(tail, ctx);
+        return `match ${rhs} with\n| Except.error __err => Except.error __err\n| Except.ok _ =>\n${indent(rest, 2)}`;
+      }
+      return yield* unsupported(ctx.sourceFile, head, "expression statement");
+    }
+
+    if (ts.isIfStatement(head)) {
+      const cond = yield* emitExpr(head.expression, ctx);
+      const thenBranch = yield* emitStmtOrBlock(head.thenStatement, ctx);
+      const elseBranch = head.elseStatement
+        ? yield* emitStmtOrBlock(head.elseStatement, ctx)
+        : tail.length > 0
+          ? yield* emitBlock(tail, ctx)
+          : ctx.effectMode === "pure"
+            ? "()"
+            : "Except.ok ()";
+      return `if ${cond} then\n${indent(thenBranch, 2)}\nelse\n${indent(elseBranch, 2)}`;
+    }
+
+    if (ts.isSwitchStatement(head)) {
+      return yield* emitSwitch(head, ctx);
+    }
+
+    return yield* unsupported(ctx.sourceFile, head, "statement");
+  });
+}
+
+function emitStmtOrBlock(stmt: ts.Statement, ctx: EmitContext): EmitEffect<string> {
+  return ts.isBlock(stmt) ? emitBlock(stmt.statements, ctx) : emitBlock([stmt], ctx);
+}
+
+const emitSwitch = Effect.fnUntraced(function* (
+  stmt: ts.SwitchStatement,
+  ctx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  if (!ts.isPropertyAccessExpression(stmt.expression) || stmt.expression.name.text !== "_tag") {
+    return yield* unsupported(
+      ctx.sourceFile,
+      stmt.expression,
+      "switch expression (only `switch (x._tag)` is supported)",
+    );
+  }
+
+  const scrutineeExpr = stmt.expression.expression;
+  const scrutineeText = scrutineeExpr.getText(ctx.sourceFile);
+  const scrutineeLean = yield* emitExpr(scrutineeExpr, ctx);
+  const unionInfo = findUnionForType(ctx.checker.getTypeAtLocation(scrutineeExpr), ctx);
+
+  const arms = yield* Effect.forEach(stmt.caseBlock.clauses, (clause) =>
+    Effect.gen(function* () {
+      const bodyStmts = clause.statements.filter((s) => !ts.isBreakStatement(s));
+      if (!ts.isCaseClause(clause)) {
+        const body = yield* emitBlock(bodyStmts, ctx);
+        return `| _ =>\n${indent(body, 2)}`;
+      }
+      if (!ts.isStringLiteral(clause.expression)) {
+        return yield* unsupported(
+          ctx.sourceFile,
+          clause.expression,
+          "switch case (must be a string literal tag)",
+        );
+      }
+      const tag = clause.expression.text;
+      const variant = unionInfo?.variants.get(tag);
+      const nextRewrites = new Map(ctx.fieldRewrites);
+
+      const pattern =
+        variant && variant.fields.length > 0
+          ? `.${tag} ${variant.fields
+              .map((f) => {
+                const binder = leanIdent(`${scrutineeText}_${f.name}`);
+                nextRewrites.set(`${scrutineeText}.${f.name}`, binder);
+                return binder;
+              })
+              .join(" ")}`
+          : `.${tag}`;
+
+      const body = yield* emitBlock(bodyStmts, { ...ctx, fieldRewrites: nextRewrites });
+      return `| ${pattern} =>\n${indent(body, 2)}`;
+    }),
+  );
+
+  return `match ${scrutineeLean} with\n${arms.join("\n")}`;
+});
+
+function findUnionForType(tsType: ts.Type, ctx: EmitContext): UnionInfo | undefined {
+  const aliasName = tsType.aliasSymbol?.getName();
+  if (aliasName && ctx.unions.has(aliasName)) return ctx.unions.get(aliasName);
+  const symName = tsType.getSymbol()?.getName();
+  if (symName && ctx.unions.has(symName)) return ctx.unions.get(symName);
+  if (tsType.isUnion()) {
+    const tags = new Set(
+      tsType.types.flatMap((part) => {
+        const tagProp = part.getProperty("_tag");
+        if (!tagProp) return [];
+        const tagType = ctx.checker.getTypeOfSymbol(tagProp);
+        return tagType.isStringLiteral() ? [tagType.value] : [];
+      }),
+    );
+    return [...ctx.unions.values()].find(
+      (info) => info.variants.size === tags.size && [...tags].every((t) => info.variants.has(t)),
+    );
+  }
+  return undefined;
+}
+
+function findUnionByTag(tag: string, ctx: EmitContext): UnionInfo | undefined {
+  if (ctx.errorTypeName && ctx.unions.has(ctx.errorTypeName)) {
+    const u = ctx.unions.get(ctx.errorTypeName)!;
+    if (u.variants.has(tag)) return u;
+  }
+  return [...ctx.unions.values()].find((info) => info.variants.has(tag));
+}
+
+export function emitExpr(
+  expr: ts.Expression,
+  ctx: EmitContext,
+  expectedTypeName?: string,
+): EmitEffect<string> {
+  return Effect.gen(function* () {
+    if (ts.isParenthesizedExpression(expr)) {
+      return `(${yield* emitExpr(expr.expression, ctx, expectedTypeName)})`;
+    }
+    if (ts.isBigIntLiteral(expr)) return `(${expr.text.replace(/n$/, "")} : Int)`;
+    if (expr.kind === ts.SyntaxKind.TrueKeyword) return "true";
+    if (expr.kind === ts.SyntaxKind.FalseKeyword) return "false";
+    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+      return JSON.stringify(expr.text);
+    }
+    if (ts.isIdentifier(expr)) return leanIdent(expr.text);
+
+    if (ts.isPropertyAccessExpression(expr)) {
+      const rewritten = ctx.fieldRewrites.get(expr.getText(ctx.sourceFile));
+      if (rewritten) return rewritten;
+      const target = yield* emitExpr(expr.expression, ctx);
+      const prop = expr.name.text;
+      return prop === "length" ? `(Int.ofNat ${target}.length)` : `${target}.${leanIdent(prop)}`;
+    }
+
+    if (
+      ts.isCallExpression(expr) &&
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === "pipe"
+    ) {
+      return yield* emitPipeChain(expr.expression.expression, expr.arguments, ctx);
+    }
+
+    if (isNamespaceCall(expr, "Effect", "succeed")) {
+      const arg = expr.arguments[0];
+      return arg ? `Except.ok (${yield* emitExpr(arg, ctx, ctx.valueTypeName)})` : "Except.ok ()";
+    }
+    if (isNamespaceCall(expr, "Effect", "fail")) {
+      const arg = expr.arguments[0];
+      if (!arg) return yield* unsupported(ctx.sourceFile, expr, "Effect.fail without argument");
+      return `Except.error (${yield* emitExpr(arg, ctx, ctx.errorTypeName)})`;
+    }
+    if (isEffectGenCall(expr)) return yield* emitEffectfulExpr(expr, ctx);
+
+    if (isNamespaceCall(expr, "Option", "some")) {
+      const arg = expr.arguments[0];
+      if (!arg) return yield* unsupported(ctx.sourceFile, expr, "Option.some without value");
+      return `(Option.some ${wrapArg(yield* emitExpr(arg, ctx))})`;
+    }
+    if (isNamespaceCall(expr, "Option", "none")) return "Option.none";
+    if (isNamespaceCall(expr, "Option", "isSome")) {
+      const arg = expr.arguments[0];
+      if (!arg) return yield* unsupported(ctx.sourceFile, expr, "Option.isSome without argument");
+      return `(${yield* emitExpr(arg, ctx)}.isSome)`;
+    }
+    if (isNamespaceCall(expr, "Option", "isNone")) {
+      const arg = expr.arguments[0];
+      if (!arg) return yield* unsupported(ctx.sourceFile, expr, "Option.isNone without argument");
+      return `(${yield* emitExpr(arg, ctx)}.isNone)`;
+    }
+    if (isNamespaceCall(expr, "Option", "getOrElse") && expr.arguments.length === 2) {
+      const optLean = yield* emitExpr(expr.arguments[0]!, ctx);
+      const fallback = yield* emitThunkOrExpr(expr.arguments[1]!, ctx);
+      return `(${optLean}.getD ${wrapArg(fallback)})`;
+    }
+    if (isNamespaceCall(expr, "Option", "match") && expr.arguments.length === 2) {
+      const optLean = yield* emitExpr(expr.arguments[0]!, ctx);
+      return yield* emitOptionMatch(optLean, expr.arguments[1]!, ctx);
+    }
+
+    if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
+      const method = expr.expression.name.text;
+      const recv = expr.expression.expression;
+      if (
+        (method === "every" || method === "some" || method === "filter" || method === "map") &&
+        expr.arguments.length === 1
+      ) {
+        const leanMethod = method === "every" ? "all" : method === "some" ? "any" : method;
+        return `(${yield* emitExpr(recv, ctx)}.${leanMethod} ${yield* emitLambda(expr.arguments[0]!, ctx)})`;
+      }
+      if (method === "reduce" && expr.arguments.length === 2) {
+        const fnLean = yield* emitLambda(expr.arguments[0]!, ctx);
+        const initLean = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
+        return `(${yield* emitExpr(recv, ctx)}.foldl ${fnLean} ${initLean})`;
+      }
+    }
+
+    if (ts.isObjectLiteralExpression(expr)) {
+      return yield* emitObjectLiteral(expr, ctx, expectedTypeName);
+    }
+    if (ts.isArrayLiteralExpression(expr)) {
+      const elems = yield* Effect.forEach(expr.elements, (e) => emitExpr(e, ctx));
+      return `[${elems.join(", ")}]`;
+    }
+    if (ts.isPrefixUnaryExpression(expr)) {
+      const inner = yield* emitExpr(expr.operand, ctx);
+      if (expr.operator === ts.SyntaxKind.ExclamationToken) return `(!${inner})`;
+      if (expr.operator === ts.SyntaxKind.MinusToken) return `(-${inner})`;
+      return yield* unsupported(ctx.sourceFile, expr, "unary operator");
+    }
+    if (ts.isBinaryExpression(expr)) {
+      const left = yield* emitExpr(expr.left, ctx);
+      const right = yield* emitExpr(expr.right, ctx);
+      const op = yield* mapBinaryOp(expr.operatorToken, ctx.sourceFile);
+      return `(${left} ${op} ${right})`;
+    }
+    if (ts.isConditionalExpression(expr)) {
+      const cond = yield* emitExpr(expr.condition, ctx);
+      const whenTrue = yield* emitExpr(expr.whenTrue, ctx, expectedTypeName);
+      const whenFalse = yield* emitExpr(expr.whenFalse, ctx, expectedTypeName);
+      return `(if ${cond} then ${whenTrue} else ${whenFalse})`;
+    }
+    if (ts.isCallExpression(expr)) {
+      const callee = yield* emitExpr(expr.expression, ctx);
+      const args = yield* Effect.forEach(expr.arguments, (a) =>
+        emitExpr(a, ctx).pipe(Effect.map(wrapArg)),
+      );
+      return args.length === 0 ? callee : `(${callee} ${args.join(" ")})`;
+    }
+
+    return yield* unsupported(ctx.sourceFile, expr, "expression");
+  });
+}
+
+const emitPipeChain = Effect.fnUntraced(function* (
+  initial: ts.Expression,
+  steps: ts.NodeArray<ts.Expression>,
+  ctx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const start = yield* emitEffectfulExpr(initial, ctx);
+
+  return yield* Effect.reduce(steps, () => start, (acc, step) =>
+    Effect.gen(function* () {
+      if (isNamespaceCall(step, "Effect", "map") && step.arguments.length === 1) {
+        const { paramName, body } = yield* emitSingleArgFnBody(step.arguments[0]!, ctx, ctx.valueTypeName);
+        return `(match ${acc} with\n| Except.error __err => Except.error __err\n| Except.ok ${paramName} => Except.ok (${body}))`;
+      }
+      if (isNamespaceCall(step, "Effect", "mapError") && step.arguments.length === 1) {
+        const { paramName, body } = yield* emitSingleArgFnBody(step.arguments[0]!, ctx, ctx.errorTypeName);
+        return `(match ${acc} with\n| Except.ok __ok => Except.ok __ok\n| Except.error ${paramName} => Except.error (${body}))`;
+      }
+      if (isNamespaceCall(step, "Effect", "flatMap") && step.arguments.length === 1) {
+        const { paramName, body } = yield* emitSingleArgFnBody(step.arguments[0]!, ctx, undefined, true);
+        return `(match ${acc} with\n| Except.error __err => Except.error __err\n| Except.ok ${paramName} => ${body})`;
+      }
+      if (isNamespaceCall(step, "Effect", "catchTag") && step.arguments.length === 2) {
+        const tagArg = step.arguments[0]!;
+        if (!ts.isStringLiteral(tagArg)) {
+          return yield* unsupported(ctx.sourceFile, tagArg, "Effect.catchTag tag (must be string literal)");
+        }
+        return yield* emitCatchTag(acc, tagArg.text, step.arguments[1]!, ctx);
+      }
+      if (isNamespaceCall(step, "Option", "getOrElse") && step.arguments.length === 1) {
+        return `(${acc}.getD ${wrapArg(yield* emitThunkOrExpr(step.arguments[0]!, ctx))})`;
+      }
+      if (isNamespaceCall(step, "Option", "map") && step.arguments.length === 1) {
+        return `(${acc}.map ${yield* emitLambda(step.arguments[0]!, ctx)})`;
+      }
+      if (isNamespaceCall(step, "Option", "match") && step.arguments.length === 1) {
+        return yield* emitOptionMatch(acc, step.arguments[0]!, ctx);
+      }
+      return yield* unsupported(ctx.sourceFile, step, ".pipe(...) step");
+    }),
+  );
+});
+
+const emitCatchTag = Effect.fnUntraced(function* (
+  acc: string,
+  tag: string,
+  handlerArg: ts.Expression,
+  ctx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  if (!ts.isArrowFunction(handlerArg) && !ts.isFunctionExpression(handlerArg)) {
+    return yield* unsupported(ctx.sourceFile, handlerArg, "Effect.catchTag handler (must be function)");
+  }
+
+  const unionInfo = findUnionByTag(tag, ctx);
+  const variant = unionInfo?.variants.get(tag);
+  const errParam = handlerArg.parameters[0]?.name.getText(ctx.sourceFile);
+  const nextRewrites = new Map(ctx.fieldRewrites);
+
+  const pattern =
+    variant && variant.fields.length > 0
+      ? `.${tag} ${variant.fields
+          .map((f) => {
+            const binder = leanIdent(errParam ? `${errParam}_${f.name}` : `__err_${f.name}`);
+            if (errParam) nextRewrites.set(`${errParam}.${f.name}`, binder);
+            return binder;
+          })
+          .join(" ")}`
+      : `.${tag}`;
+
+  const handlerCtx: EmitContext = { ...ctx, fieldRewrites: nextRewrites, inGenerator: false };
+  const handlerBody = ts.isBlock(handlerArg.body)
+    ? yield* emitBlock(handlerArg.body.statements, handlerCtx)
+    : yield* emitEffectfulExpr(handlerArg.body, handlerCtx);
+
+  const needsCatchAll = !unionInfo || unionInfo.variants.size > 1;
+  const lines = [
+    `(match ${acc} with`,
+    `| Except.ok __ok => Except.ok __ok`,
+    `| Except.error (${pattern}) =>`,
+    indent(handlerBody, 2),
+    ...(needsCatchAll ? [`| Except.error __other => Except.error __other`] : []),
+  ];
+  return `${lines.join("\n")})`;
+});
+
+const emitOptionMatch = Effect.fnUntraced(function* (
+  optLean: string,
+  handlersExpr: ts.Expression,
+  ctx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  if (!ts.isObjectLiteralExpression(handlersExpr)) {
+    return yield* unsupported(ctx.sourceFile, handlersExpr, "Option.match handlers (must be object literal)");
+  }
+
+  const propEntries = handlersExpr.properties.filter(ts.isPropertyAssignment);
+  const onNoneExpr = propEntries.find((p) => propertyNameText(p.name) === "onNone")?.initializer;
+  const onSomeExpr = propEntries.find((p) => propertyNameText(p.name) === "onSome")?.initializer;
+  if (!onNoneExpr || !onSomeExpr) {
+    return yield* unsupported(ctx.sourceFile, handlersExpr, "Option.match requires onNone and onSome");
+  }
+
+  const noneBody = yield* emitThunkOrExpr(onNoneExpr, ctx);
+  const { paramName, body: someBody } = yield* emitSingleArgFnBody(onSomeExpr, ctx);
+  return `(match ${optLean} with\n| Option.none => ${noneBody}\n| Option.some ${paramName} => ${someBody})`;
+});
+
+function emitThunkOrExpr(expr: ts.Expression, ctx: EmitContext): EmitEffect<string> {
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+    return ts.isBlock(expr.body)
+      ? emitBlock(expr.body.statements, { ...ctx, inGenerator: false })
+      : emitExpr(expr.body, ctx);
+  }
+  return emitExpr(expr, ctx);
+}
+
+const emitSingleArgFnBody = Effect.fnUntraced(function* (
+  fn: ts.Expression,
+  ctx: EmitContext,
+  expectedTypeName?: string,
+  effectful = false,
+): Effect.fn.Return<{ paramName: string; body: string }, UnsupportedSyntaxError> {
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) {
+    return yield* unsupported(ctx.sourceFile, fn, "callback function");
+  }
+  const paramName = fn.parameters[0]
+    ? leanIdent(fn.parameters[0].name.getText(ctx.sourceFile))
+    : "_";
+
+  if (ts.isBlock(fn.body)) {
+    return { paramName, body: yield* emitBlock(fn.body.statements, { ...ctx, inGenerator: false }) };
+  }
+  const body = effectful
+    ? yield* emitEffectfulExpr(fn.body, ctx)
+    : yield* emitExpr(fn.body, ctx, expectedTypeName);
+  return { paramName, body };
+});
+
+function emitLambda(fn: ts.Expression, ctx: EmitContext): EmitEffect<string> {
+  return Effect.gen(function* () {
+    if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) {
+      return wrapArg(yield* emitExpr(fn, ctx));
+    }
+    const params = fn.parameters.map((p) => leanIdent(p.name.getText(ctx.sourceFile)));
+    const body = ts.isBlock(fn.body)
+      ? yield* emitBlock(fn.body.statements, { ...ctx, inGenerator: false })
+      : yield* emitExpr(fn.body, ctx);
+    return `(fun ${params.join(" ")} => ${body})`;
+  });
+}
+
+const emitObjectLiteral = Effect.fnUntraced(function* (
+  expr: ts.ObjectLiteralExpression,
+  ctx: EmitContext,
+  expectedTypeName?: string,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const props = new Map<string, ts.Expression>();
+  let tagValue: string | undefined;
+
+  for (const prop of expr.properties) {
+    if (ts.isPropertyAssignment(prop)) {
+      const key = propertyNameText(prop.name);
+      if (key === "_tag" && ts.isStringLiteral(prop.initializer)) {
+        tagValue = prop.initializer.text;
+      } else {
+        props.set(key, prop.initializer);
+      }
+    } else if (ts.isShorthandPropertyAssignment(prop)) {
+      props.set(prop.name.text, prop.name);
+    } else {
+      return yield* unsupported(ctx.sourceFile, prop, "object literal property");
+    }
+  }
+
+  if (tagValue !== undefined) {
+    const unionInfo =
+      expectedTypeName && ctx.unions.has(expectedTypeName)
+        ? ctx.unions.get(expectedTypeName)
+        : [...ctx.unions.values()].find((info) => info.variants.has(tagValue!));
+
+    if (!unionInfo) {
+      return yield* unsupported(ctx.sourceFile, expr, `unresolvable discriminated union tag "${tagValue}"`);
+    }
+    const variant = unionInfo.variants.get(tagValue);
+    if (!variant) {
+      return yield* unsupported(ctx.sourceFile, expr, `unknown variant "${tagValue}" on ${unionInfo.typeName}`);
+    }
+    if (variant.fields.length === 0) return `${unionInfo.typeName}.${tagValue}`;
+
+    const args = yield* Effect.forEach(variant.fields, (f) =>
+      Effect.gen(function* () {
+        const fieldExpr = props.get(f.name);
+        if (!fieldExpr) {
+          return yield* unsupported(ctx.sourceFile, expr, `missing field "${f.name}" on ${unionInfo.typeName}.${tagValue}`);
+        }
+        return wrapArg(yield* emitExpr(fieldExpr, ctx));
+      }),
+    );
+    return `${unionInfo.typeName}.${tagValue} ${args.join(" ")}`;
+  }
+
+  const entries = yield* Effect.forEach([...props.entries()], ([k, v]) =>
+    emitExpr(v, ctx).pipe(Effect.map((val) => `${leanIdent(k)} := ${val}`)),
+  );
+  return expectedTypeName && ctx.structs.has(expectedTypeName)
+    ? `{ ${entries.join(", ")} : ${expectedTypeName} }`
+    : `{ ${entries.join(", ")} }`;
+});
+
+function mapBinaryOp(token: ts.BinaryOperatorToken, sourceFile: ts.SourceFile): EmitEffect<string> {
+  switch (token.kind) {
+    case ts.SyntaxKind.PlusToken:
+      return Effect.succeed("+");
+    case ts.SyntaxKind.MinusToken:
+      return Effect.succeed("-");
+    case ts.SyntaxKind.AsteriskToken:
+      return Effect.succeed("*");
+    case ts.SyntaxKind.EqualsEqualsEqualsToken:
+      return Effect.succeed("==");
+    case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+      return Effect.succeed("!=");
+    case ts.SyntaxKind.LessThanToken:
+      return Effect.succeed("<");
+    case ts.SyntaxKind.LessThanEqualsToken:
+      return Effect.succeed("<=");
+    case ts.SyntaxKind.GreaterThanToken:
+      return Effect.succeed(">");
+    case ts.SyntaxKind.GreaterThanEqualsToken:
+      return Effect.succeed(">=");
+    case ts.SyntaxKind.AmpersandAmpersandToken:
+      return Effect.succeed("&&");
+    case ts.SyntaxKind.BarBarToken:
+      return Effect.succeed("||");
+    default:
+      return Effect.fail(unsupported(sourceFile, token, `binary operator ${ts.SyntaxKind[token.kind]}`));
+  }
+}

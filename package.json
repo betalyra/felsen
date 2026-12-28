@@ -1,0 +1,21 @@
+{
+  "name": "effect-verified-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter effect-lean build",
+    "lint:effect": "effect-tsgo tsc -p packages/effect-lean/tsconfig.json --noEmit && effect-tsgo tsc -p examples/payments/tsconfig.json --noEmit",
+    "lint:oxlint": "effect-tsgo oxlint packages examples",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "verify": "pnpm build && pnpm lint:effect && pnpm lint:oxlint && pnpm --filter effect-lean test && pnpm --filter @examples/payments verify"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "^0.80.0",
+    "@types/node": "^22.0.0",
+    "oxlint": "1.99.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

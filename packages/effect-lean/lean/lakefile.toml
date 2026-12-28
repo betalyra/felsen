@@ -1,0 +1,6 @@
+name = "EffectLean"
+version = "0.1.0"
+defaultTargets = ["EffectLean"]
+
+[[lean_lib]]
+name = "EffectLean"

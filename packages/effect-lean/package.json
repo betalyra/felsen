@@ -1,0 +1,38 @@
+{
+  "name": "effect-lean",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Deterministic verifiable-subset linter and TypeScript-to-Lean 4 emitter for Effect-TS",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    }
+  },
+  "bin": {
+    "effect-lean": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "lean"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "effect": "^4.2.2",
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "vitest": "^3.2.7"
+  }
+}

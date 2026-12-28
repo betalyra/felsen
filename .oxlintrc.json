@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn"],
+  "ignorePatterns": ["**/dist/**", "**/.lake/**", "**/.effect-lean/**", "**/node_modules/**"],
+  "rules": {
+    "no-var": "error",
+    "prefer-const": "error",
+    "no-param-reassign": "error",
+    "no-plusplus": "error",
+    "no-unused-vars": "error",
+    "eqeqeq": "error"
+  }
+}
