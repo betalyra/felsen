@@ -5,7 +5,7 @@ import { type LintDiagnostic, SubsetViolationError } from "./errors.js";
 
 export type { LintDiagnostic };
 
-const ALLOWLISTED_EFFECT_IMPORTS = new Set(["Effect", "Context", "Option", "Schema"]);
+const ALLOWLISTED_EFFECT_IMPORTS = new Set(["Effect", "Context", "Option", "Schema", "Match"]);
 
 const MUTATING_BINARY_OPS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.EqualsToken,
@@ -224,6 +224,39 @@ export function lintSourceFile(
               report(decl, "explicit-return-type", `Exported Effect.fn \`${decl.name.getText(sourceFile)}\` must declare an explicit return type (e.g. \`Effect.fn.Return<A, E, R>\`).`);
             }
             checkNoInferredAnyParams(genFn.parameters, checker, report);
+          }
+        }
+      }
+    }
+
+    if (ts.isSwitchStatement(node)) {
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "_tag"
+      ) {
+        const hasDefault = node.caseBlock.clauses.some(ts.isDefaultClause);
+        if (!hasDefault) {
+          const scrutineeType = checker.getTypeAtLocation(node.expression.expression);
+          if (scrutineeType.isUnion()) {
+            const expectedTags = scrutineeType.types.flatMap((part) => {
+              const tagProp = part.getProperty("_tag");
+              if (!tagProp) return [];
+              const tagType = checker.getTypeOfSymbol(tagProp);
+              return tagType.isStringLiteral() ? [tagType.value] : [];
+            });
+            const handledTags = new Set(
+              node.caseBlock.clauses.flatMap((c) =>
+                ts.isCaseClause(c) && ts.isStringLiteral(c.expression) ? [c.expression.text] : [],
+              ),
+            );
+            const missing = expectedTags.filter((t) => !handledTags.has(t));
+            if (missing.length > 0) {
+              report(
+                node,
+                "switch-exhaustive",
+                `Non-exhaustive switch on \`_tag\`; missing case(s): ${missing.join(", ")}.`,
+              );
+            }
           }
         }
       }

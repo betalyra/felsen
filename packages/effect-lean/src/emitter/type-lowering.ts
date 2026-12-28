@@ -21,42 +21,65 @@ export interface ParsedEffectType {
   readonly serviceProjections: ReadonlyMap<string, string>;
 }
 
+const JS_PROTOCOL_PROPS = new Set(["_op", "valueOrUndefined", "pipe", "toJSON", "toString"]);
+
 export const collectTypeAlias = Effect.fnUntraced(function* (
   stmt: ts.TypeAliasDeclaration,
   sourceFile: ts.SourceFile,
   unions: Map<string, UnionInfo>,
   structs: Map<string, StructInfo>,
+  interfacesByName: ReadonlyMap<string, ts.InterfaceDeclaration> = new Map(),
 ): Effect.fn.Return<void, UnsupportedSyntaxError> {
   const name = stmt.name.text;
+  const typeParams = stmt.typeParameters?.map((tp) => tp.name.text);
 
   if (ts.isUnionTypeNode(stmt.type)) {
     const variants = new Map<string, UnionVariant>();
     let allTaggedObjects = true;
 
     for (const member of stmt.type.types) {
-      if (!ts.isTypeLiteralNode(member)) {
+      if (ts.isTypeLiteralNode(member)) {
+        const parsed = yield* parseTaggedVariant(member.members, sourceFile);
+        if (Option.isNone(parsed)) {
+          allTaggedObjects = false;
+          break;
+        }
+        variants.set(parsed.value.tag, parsed.value);
+      } else if (ts.isTypeReferenceNode(member)) {
+        const refName = member.typeName.getText(sourceFile);
+        const iface = interfacesByName.get(refName);
+        if (!iface) {
+          allTaggedObjects = false;
+          break;
+        }
+        const parsed = yield* parseTaggedVariant(iface.members, sourceFile);
+        if (Option.isNone(parsed)) {
+          allTaggedObjects = false;
+          break;
+        }
+        variants.set(parsed.value.tag, parsed.value);
+      } else {
         allTaggedObjects = false;
         break;
       }
-      const parsed = yield* parseTaggedVariant(member, sourceFile);
-      if (Option.isNone(parsed)) {
-        allTaggedObjects = false;
-        break;
-      }
-      variants.set(parsed.value.tag, parsed.value);
     }
 
     if (allTaggedObjects && variants.size > 0) {
-      unions.set(name, { typeName: name, variants });
+      unions.set(name, {
+        typeName: name,
+        ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
+        variants,
+      });
       return;
     }
   }
 
   if (ts.isTypeLiteralNode(stmt.type)) {
-    const parsed = yield* parseTaggedVariant(stmt.type, sourceFile);
+    const parsed = yield* parseTaggedVariant(stmt.type.members, sourceFile);
     if (Option.isSome(parsed)) {
       unions.set(name, {
         typeName: name,
+        ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
         variants: new Map([[parsed.value.tag, parsed.value]]),
       });
       return;
@@ -64,6 +87,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
     const fields = yield* parseStructMembers(stmt.type.members, sourceFile);
     structs.set(name, {
       typeName: name,
+      ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
       fields: fields.fields,
       hasFunctionField: fields.hasFunctionField,
     });
@@ -76,23 +100,30 @@ export const collectInterface = Effect.fnUntraced(function* (
   structs: Map<string, StructInfo>,
 ): Effect.fn.Return<void, UnsupportedSyntaxError> {
   const fields = yield* parseStructMembers(stmt.members, sourceFile);
+  const typeParams = stmt.typeParameters?.map((tp) => tp.name.text);
   structs.set(stmt.name.text, {
     typeName: stmt.name.text,
+    ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
     fields: fields.fields,
     hasFunctionField: fields.hasFunctionField,
   });
 });
 
 const parseTaggedVariant = Effect.fnUntraced(function* (
-  lit: ts.TypeLiteralNode,
+  members: ts.NodeArray<ts.TypeElement>,
   sourceFile: ts.SourceFile,
 ): Effect.fn.Return<Option.Option<UnionVariant>, UnsupportedSyntaxError> {
   let tag: string | undefined;
   const fields: Array<VariantField> = [];
 
-  for (const member of lit.members) {
-    if (!ts.isPropertySignature(member) || !member.type) return Option.none();
+  for (const member of members) {
+    // Strip JS-only method signatures (e.g. `[Symbol.iterator]()`) and computed protocol symbols (`[TypeId]`, `[Unify.*]`)
+    if (!ts.isPropertySignature(member) || !member.type) continue;
+    if (ts.isComputedPropertyName(member.name)) continue;
+
     const propName = propertyNameText(member.name);
+    if (JS_PROTOCOL_PROPS.has(propName)) continue;
+
     if (propName === "_tag") {
       if (ts.isLiteralTypeNode(member.type) && ts.isStringLiteral(member.type.literal)) {
         tag = member.type.literal.text;
@@ -147,18 +178,30 @@ export function extractContextServiceType(expr: ts.Expression): string | undefin
 }
 
 export function emitInductive(union: UnionInfo): string {
+  const typeParamsStr =
+    union.typeParams && union.typeParams.length > 0
+      ? ` (${union.typeParams.join(" ")} : Type)`
+      : "";
   const variantLines = [...union.variants.values()].map((variant) =>
     variant.fields.length === 0
       ? `  | ${variant.tag}`
       : `  | ${variant.tag} ${variant.fields.map((f) => `(${leanIdent(f.name)} : ${f.leanType})`).join(" ")}`,
   );
-  return [`inductive ${union.typeName} where`, ...variantLines, `  deriving Repr, DecidableEq`].join("\n");
+  return [
+    `inductive ${union.typeName}${typeParamsStr} where`,
+    ...variantLines,
+    `  deriving Repr, DecidableEq`,
+  ].join("\n");
 }
 
 export function emitStructure(struct: StructInfo): string {
+  const typeParamsStr =
+    struct.typeParams && struct.typeParams.length > 0
+      ? ` (${struct.typeParams.join(" ")} : Type)`
+      : "";
   const fieldLines = struct.fields.map((f) => `  ${leanIdent(f.name)} : ${f.leanType}`);
   const deriving = struct.hasFunctionField ? [] : [`  deriving Repr, DecidableEq`];
-  return [`structure ${struct.typeName} where`, ...fieldLines, ...deriving].join("\n");
+  return [`structure ${struct.typeName}${typeParamsStr} where`, ...fieldLines, ...deriving].join("\n");
 }
 
 function buildServiceProjections(serviceNames: ReadonlyArray<string>): {
@@ -210,7 +253,7 @@ export function parseReturnType(
     }
 
     if (ts.isTypeReferenceNode(typeNode)) {
-      const typeName = typeNode.typeName.getText();
+      const typeName = typeNode.typeName.getText(sourceFile);
       if (
         typeName === "Effect.Effect" ||
         typeName === "Effect" ||
@@ -226,9 +269,9 @@ export function parseReturnType(
         const hasR = rNode !== undefined && rNode.kind !== ts.SyntaxKind.NeverKeyword;
 
         const valueTypeName =
-          aNode && ts.isTypeReferenceNode(aNode) ? aNode.typeName.getText() : undefined;
+          aNode && ts.isTypeReferenceNode(aNode) ? aNode.typeName.getText(sourceFile) : undefined;
         const errorTypeName =
-          eNode && ts.isTypeReferenceNode(eNode) ? eNode.typeName.getText() : undefined;
+          eNode && ts.isTypeReferenceNode(eNode) ? eNode.typeName.getText(sourceFile) : undefined;
 
         if (hasR) {
           const svcNames = yield* extractServiceNames(rNode, sourceFile);
@@ -252,7 +295,7 @@ export function parseReturnType(
     }
 
     const valueTypeName = ts.isTypeReferenceNode(typeNode)
-      ? typeNode.typeName.getText()
+      ? typeNode.typeName.getText(sourceFile)
       : undefined;
     return {
       mode: "pure" as const,
@@ -278,8 +321,12 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
         return "Empty";
     }
 
+    if (ts.isTypePredicateNode(node)) {
+      return "Bool";
+    }
+
     if (ts.isTypeReferenceNode(node)) {
-      const name = node.typeName.getText();
+      const name = node.typeName.getText(sourceFile);
       if (name === "ReadonlyArray" || name === "Array") {
         const elem = node.typeArguments?.[0];
         return elem
@@ -292,8 +339,31 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
           ? `Option ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
           : "Option Unit";
       }
+      if (name === "LazyArg") {
+        const elem = node.typeArguments?.[0];
+        return elem ? `(Unit → ${yield* typeNodeToLean(elem, sourceFile)})` : "(Unit → Unit)";
+      }
+      if (name === "Cause.Cause") {
+        const elem = node.typeArguments?.[0];
+        return elem
+          ? `EffectLean.Core.Cause ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
+          : "EffectLean.Core.Cause Empty";
+      }
+      if (name === "NoInfer") {
+        const elem = node.typeArguments?.[0];
+        return elem ? yield* typeNodeToLean(elem, sourceFile) : "Unit";
+      }
+      if (name === "Ordering" || name === "Ordering.Ordering") {
+        return "Int";
+      }
       if (name === "Effect.Effect" || name === "Effect" || name === "Effect.fn.Return") {
         return (yield* parseReturnType(node, sourceFile)).leanReturnType;
+      }
+      if (node.typeArguments && node.typeArguments.length > 0) {
+        const args = yield* Effect.forEach(node.typeArguments, (ta) =>
+          typeNodeToLean(ta, sourceFile).pipe(Effect.map(wrapIfCompound)),
+        );
+        return `${name} ${args.join(" ")}`;
       }
       return name;
     }
@@ -310,6 +380,12 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
       return yield* typeNodeToLean(node.type, sourceFile);
     }
 
+    if (ts.isUnionTypeNode(node)) {
+      // Collapse monomorphic error unions like `E | E2` to the first type parameter `E`
+      const first = node.types[0];
+      if (first) return yield* typeNodeToLean(first, sourceFile);
+    }
+
     return yield* unsupported(sourceFile, node, "TypeScript type node");
   });
 }
@@ -324,6 +400,26 @@ export function formatParams(
 ): EmitEffect<string> {
   return Effect.forEach(params, (p) =>
     Effect.gen(function* () {
+      // Support destructured object parameters like `{ onFailure, onSuccess }: { readonly onFailure: ...; readonly onSuccess: ... }`
+      if (ts.isObjectBindingPattern(p.name) && p.type && ts.isTypeLiteralNode(p.type)) {
+        const typeByProp = new Map<string, ts.TypeNode>();
+        p.type.members.forEach((m) => {
+          if (ts.isPropertySignature(m) && m.type) {
+            typeByProp.set(propertyNameText(m.name), m.type);
+          }
+        });
+        const expanded = yield* Effect.forEach(p.name.elements, (el) =>
+          Effect.gen(function* () {
+            const propKey = el.propertyName ? propertyNameText(el.propertyName) : el.name.getText(sourceFile);
+            const localName = leanIdent(el.name.getText(sourceFile));
+            const propType = typeByProp.get(propKey);
+            const ty = propType ? yield* typeNodeToLean(propType, sourceFile) : "Unit";
+            return `(${localName} : ${ty})`;
+          }),
+        );
+        return expanded.join(" ");
+      }
+
       const name = leanIdent(p.name.getText());
       const ty = p.type ? yield* typeNodeToLean(p.type, sourceFile) : "Unit";
       return `(${name} : ${ty})`;

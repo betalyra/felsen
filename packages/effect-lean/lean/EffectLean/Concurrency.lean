@@ -1,4 +1,6 @@
 import EffectLean.Cause
+import EffectLean.Scope
+import EffectLean.Sync
 
 namespace EffectLean.Core
 
@@ -11,7 +13,7 @@ def isInterruptible : List Bool → Bool
   | [] => true
   | b :: _ => b
 
-/-- Structured concurrency instructions for Effect fibers. -/
+/-- Unified structured-concurrency instructions combining fibers, `Scope`, and `Deferred`. -/
 inductive Instr where
   | fork (childBody : List Instr)
   | forkDaemon (childBody : List Instr)
@@ -20,6 +22,9 @@ inductive Instr where
   | enterUninterruptible
   | enterInterruptible
   | exitMask
+  | addFinalizer (id : String)
+  | completeDeferred (did : Nat) (val : Int)
+  | awaitDeferred (did : Nat)
   | failWith (err : String)
   | emit (ev : String)
   | done
@@ -31,24 +36,25 @@ inductive FiberStatus where
   | completed (exit : CoreExit String Unit)
   deriving Repr, DecidableEq
 
-/-- Full fiber control block with parent supervision link, daemon flag,
-    nested interruptibility mask stack, and pending interruption signal. -/
+/-- Full fiber control block with parent supervision link, daemon flag, nested
+    interruptibility mask stack, attached `ScopeState`, and pending interruption signal. -/
 structure FiberCB where
   id : FiberId
   parent : Option FiberId
   daemon : Bool
   mask : List Bool
   pendingInterrupt : Option FiberId
+  scope : ScopeState := Scope.make
   program : List Instr
   status : FiberStatus
   deriving Repr
 
-/-- Multi-fiber structured concurrency machine state. -/
+/-- Unified multi-fiber Effect Core machine state (fibers + scopes + `Deferred` table). -/
 structure ConcurrencyState where
   nextId : FiberId
   fibers : List FiberCB
-  log : List String
-  deriving Repr
+  deferreds : Nat → DeferredState String Int := fun _ => .pending
+  log : List String := []
 
 /-- Nondeterministic scheduler action: step fiber `fid`. -/
 inductive ConcurrencyAction where
@@ -71,14 +77,19 @@ def signalChildren (fibers : List FiberCB) (parentId : FiberId) : List FiberCB :
     else
       f)
 
-/-- Complete fiber `fid` with `exit` and notify its supervised children. -/
+/-- Complete fiber `fid` with `exit`: ALWAYS closes its attached `Scope` (draining LIFO
+    finalizers) and notifies all supervised running children. -/
 def completeFiber (st : ConcurrencyState) (fid : FiberId) (exit : CoreExit String Unit) :
     ConcurrencyState :=
-  let fibers1 := mapFiber st.fibers fid (fun f => { f with program := [], status := .completed exit })
+  let fibers1 := mapFiber st.fibers fid (fun f =>
+    { f with
+      program := [],
+      scope := Scope.close f.scope,
+      status := .completed exit })
   let fibers2 := signalChildren fibers1 fid
   { st with fibers := fibers2 }
 
-/-- Execute one small step of fiber `fid` under Effect's structured concurrency semantics. -/
+/-- Execute one small step of fiber `fid` under unified structured concurrency semantics. -/
 def stepConcurrency (st : ConcurrencyState) (act : ConcurrencyAction) : ConcurrencyState :=
   match act with
   | .tick fid =>
@@ -88,13 +99,11 @@ def stepConcurrency (st : ConcurrencyState) (act : ConcurrencyAction) : Concurre
       match f.status with
       | .completed _ => st
       | .running =>
-        -- 1. Check deferred interruption ONLY when currently interruptible!
         match f.pendingInterrupt with
         | some byId =>
           if isInterruptible f.mask then
             completeFiber st fid (.failure (.interrupt byId))
           else
-            -- Uninterruptible region: defer interruption and execute next instruction
             stepRunningInstr st f
         | none =>
           stepRunningInstr st f
@@ -117,6 +126,22 @@ where
     | .exitMask :: rest =>
       { st with
         fibers := mapFiber st.fibers f.id (fun x => { x with program := rest, mask := x.mask.tail }) }
+    | .addFinalizer finId :: rest =>
+      { st with
+        fibers := mapFiber st.fibers f.id (fun x =>
+          { x with program := rest, scope := Scope.addFinalizer x.scope ⟨finId⟩ }) }
+    | .completeDeferred did val :: rest =>
+      let (_, nextDef) := Deferred.complete (st.deferreds did) (.succeed val)
+      { st with
+        fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }),
+        deferreds := fun k => if k == did then nextDef else st.deferreds k }
+    | .awaitDeferred did :: rest =>
+      match Deferred.poll (st.deferreds did) with
+      | none => st
+      | some (.succeed _) =>
+        { st with fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }) }
+      | some (.failure cause) =>
+        completeFiber st f.id (.failure cause)
     | .fork childBody :: rest =>
       let childId := st.nextId
       let child : FiberCB := {
@@ -125,6 +150,7 @@ where
         daemon := false,
         mask := f.mask,
         pendingInterrupt := none,
+        scope := Scope.make,
         program := childBody,
         status := .running
       }
@@ -138,6 +164,7 @@ where
         daemon := true,
         mask := f.mask,
         pendingInterrupt := none,
+        scope := Scope.make,
         program := childBody,
         status := .running
       }
@@ -155,7 +182,7 @@ where
       match findFiber st.fibers targetId with
       | some t =>
         match t.status with
-        | .running => st -- still blocked waiting for `targetId`
+        | .running => st
         | .completed (.succeed ()) =>
           { st with fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }) }
         | .completed (.failure c) =>
@@ -166,7 +193,7 @@ def runConcurrency (st : ConcurrencyState) (sched : List ConcurrencyAction) : Co
   sched.foldl stepConcurrency st
 
 -- ============================================================================
--- Structured Concurrency Theorems
+-- Unified Structured Concurrency, Scope & Deferred Theorems
 -- ============================================================================
 
 /-- Theorem 1 (`uninterruptibleMask` safety):
@@ -183,21 +210,74 @@ theorem uninterruptible_defers_interruption
     (stepConcurrency st (.tick f.id)).log = st.log ++ [ev] := by
   simp [stepConcurrency, stepConcurrency.stepRunningInstr, hfind, hrun, hpend, hmask, hprog, isInterruptible]
 
-/-- Theorem 2 (Interruptible honors pending interruption):
-    When a running fiber is interruptible and has `pendingInterrupt = some byId`,
-    stepping it completes it with `Cause.interrupt byId`. -/
-theorem interruptible_honors_pending_interrupt
+/-- Theorem 2 (Interruption closes Scope & drains ALL LIFO finalizers):
+    When an interruptible fiber is interrupted, its attached `Scope` is closed,
+    has zero pending finalizers, and executes every registered finalizer in LIFO order. -/
+theorem interrupt_closes_fiber_scope
     (st : ConcurrencyState) (f : FiberCB) (byId : FiberId)
+    (hmem : f ∈ st.fibers)
     (hfind : findFiber st.fibers f.id = some f)
     (hrun : f.status = .running)
     (hpend : f.pendingInterrupt = some byId)
-    (hint : isInterruptible f.mask = true) :
-    stepConcurrency st (.tick f.id) = completeFiber st f.id (.failure (.interrupt byId)) := by
-  simp [stepConcurrency, hfind, hrun, hpend, hint]
+    (hint : isInterruptible f.mask = true)
+    (hopen : f.scope.closed = false) :
+    ∃ f' ∈ (stepConcurrency st (.tick f.id)).fibers,
+      f'.id = f.id
+      ∧ f'.status = .completed (.failure (.interrupt byId))
+      ∧ f'.scope.closed = true
+      ∧ f'.scope.finalizers = []
+      ∧ f'.scope.executed = f.scope.executed ++ f.scope.finalizers.map (·.id) := by
+  simp only [stepConcurrency, hfind, hrun, hpend, hint, ↓reduceIte, completeFiber]
+  let f1 : FiberCB := {
+    f with
+    program := [],
+    scope := Scope.close f.scope,
+    status := .completed (.failure (.interrupt byId))
+  }
+  have hf1_mem : f1 ∈ mapFiber st.fibers f.id (fun x =>
+      { x with program := [], scope := Scope.close x.scope,
+               status := .completed (.failure (.interrupt byId)) }) := by
+    unfold mapFiber
+    rw [List.mem_map]
+    refine ⟨f, hmem, ?_⟩
+    simp [f1]
+  refine ⟨f1, ?_, rfl, rfl, ?_, ?_, ?_⟩
+  · unfold signalChildren
+    rw [List.mem_map]
+    refine ⟨f1, hf1_mem, ?_⟩
+    simp [f1]
+  · simp [f1, Scope.close, hopen]
+  · simp [f1, Scope.close, hopen]
+  · simp [f1, Scope.close, hopen]
 
-/-- Theorem 3 (Dynamic `fork` supervision):
-    Forking a child fiber allocates `st.nextId`, increments `nextId` by 1, and attaches
-    a supervised (`parent = some f.id`, `daemon = false`) child to the fiber table. -/
+/-- Theorem 3 (`Deferred` blocking & wakeup soundness). -/
+theorem awaitDeferred_blocks_when_pending
+    (st : ConcurrencyState) (f : FiberCB) (did : Nat) (rest : List Instr)
+    (hfind : findFiber st.fibers f.id = some f)
+    (hrun : f.status = .running)
+    (hpend : f.pendingInterrupt = none)
+    (hprog : f.program = .awaitDeferred did :: rest)
+    (hdef : st.deferreds did = .pending) :
+    stepConcurrency st (.tick f.id) = st := by
+  simp [stepConcurrency, stepConcurrency.stepRunningInstr, hfind, hrun, hpend, hprog, hdef, Deferred.poll]
+
+theorem awaitDeferred_unblocks_when_completed
+    (st : ConcurrencyState) (f : FiberCB) (did : Nat) (val : Int) (rest : List Instr)
+    (hmem : f ∈ st.fibers)
+    (hfind : findFiber st.fibers f.id = some f)
+    (hrun : f.status = .running)
+    (hpend : f.pendingInterrupt = none)
+    (hprog : f.program = .awaitDeferred did :: rest)
+    (hdef : st.deferreds did = .completed (.succeed val)) :
+    ∃ f' ∈ (stepConcurrency st (.tick f.id)).fibers, f'.id = f.id ∧ f'.program = rest := by
+  simp only [stepConcurrency, stepConcurrency.stepRunningInstr, hfind, hrun, hpend, hprog, hdef, Deferred.poll]
+  refine ⟨{ f with program := rest }, ?_, rfl, rfl⟩
+  unfold mapFiber
+  rw [List.mem_map]
+  refine ⟨f, hmem, ?_⟩
+  simp
+
+/-- Theorem 4 (Dynamic `fork` supervision). -/
 theorem fork_creates_supervised_child
     (st : ConcurrencyState) (f : FiberCB) (childBody restProg : List Instr)
     (hfind : findFiber st.fibers f.id = some f)
@@ -215,12 +295,12 @@ theorem fork_creates_supervised_child
     daemon := false,
     mask := f.mask,
     pendingInterrupt := none,
+    scope := Scope.make,
     program := childBody,
     status := .running
   }, by simp, rfl, rfl, rfl⟩
 
-/-- Theorem 4 (`forkDaemon` escapes parent supervision):
-    `signalChildren` NEVER signals a daemon fiber (`daemon = true`) when any parent exits. -/
+/-- Theorem 5 (`forkDaemon` escapes parent supervision). -/
 theorem daemon_immune_to_parent_supervision
     (fibers : List FiberCB) (parentId : FiberId) (d : FiberCB)
     (hd : d ∈ fibers) (hdaemon : d.daemon = true) :
@@ -230,9 +310,7 @@ theorem daemon_immune_to_parent_supervision
   refine ⟨d, hd, ?_⟩
   simp [hdaemon]
 
-/-- Theorem 5 (Supervision interrupts running non-daemon children):
-    Every running non-daemon child of `parentId` has `pendingInterrupt.isSome = true`
-    after `signalChildren fibers parentId`. -/
+/-- Theorem 6 (Supervision interrupts running non-daemon children). -/
 theorem supervision_signals_running_children
     (fibers : List FiberCB) (parentId : FiberId) (c : FiberCB)
     (hc : c ∈ fibers) (hpar : c.parent = some parentId)
@@ -258,6 +336,13 @@ private theorem stepRunningInstr_nextId_le (st : ConcurrencyState) (f : FiberCB)
     | enterUninterruptible => simp
     | enterInterruptible => simp
     | exitMask => simp
+    | addFinalizer _ => simp
+    | completeDeferred _ _ => simp
+    | awaitDeferred did =>
+      dsimp only
+      cases hp : Deferred.poll (st.deferreds did) with
+      | none => simp
+      | some ex => cases ex <;> simp [completeFiber]
     | failWith _ => simp [completeFiber]
     | emit _ => simp
     | done => simp [completeFiber]
@@ -270,7 +355,6 @@ private theorem stepRunningInstr_nextId_le (st : ConcurrencyState) (f : FiberCB)
         | running => simp [hst]
         | completed ex => cases ex <;> simp [hst, completeFiber]
 
-/-- Helper: single step never decreases `nextId`. -/
 private theorem stepConcurrency_nextId_le (st : ConcurrencyState) (act : ConcurrencyAction) :
     st.nextId ≤ (stepConcurrency st act).nextId := by
   cases act with
@@ -294,8 +378,7 @@ private theorem stepConcurrency_nextId_le (st : ConcurrencyState) (act : Concurr
             simp only [hst, hpend, hint, Bool.false_eq_true, ↓reduceIte]
             exact stepRunningInstr_nextId_le st f
 
-/-- Theorem 6 (Global FiberId Monotonicity across ALL schedules):
-    Across any finite interleaving `sched`, `nextId` never decreases (IDs are never reused). -/
+/-- Theorem 7 (Global FiberId Monotonicity across ALL schedules). -/
 theorem nextId_monotone_across_all_schedules
     (st : ConcurrencyState) (sched : List ConcurrencyAction) :
     st.nextId ≤ (runConcurrency st sched).nextId := by

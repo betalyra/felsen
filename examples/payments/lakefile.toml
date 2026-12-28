@@ -1,6 +1,6 @@
 name = "PaymentsExample"
 version = "0.1.0"
-defaultTargets = ["Proofs"]
+defaultTargets = ["Proofs", "payment-oracle"]
 
 [[require]]
 name = "EffectLean"
@@ -10,3 +10,8 @@ path = "../../packages/effect-lean/lean"
 name = "Proofs"
 srcDir = "src/verified"
 roots = ["PaymentProofs", "LedgerProofs", "RuntimeProofs"]
+
+[[lean_exe]]
+name = "payment-oracle"
+srcDir = "src/verified"
+root = "Oracle"

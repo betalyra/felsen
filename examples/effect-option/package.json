@@ -1,0 +1,14 @@
+{
+  "name": "@examples/effect-option",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "emit": "effect-lean emit --file ../../node_modules/.pnpm/effect@4.2.2/node_modules/effect/src/Option.ts --symbols Option,none,some,isNone,isSome,map,flatMap --out EffectOption/Generated/Option.lean --module EffectOption.Generated.Option",
+    "lean:build": "lake build",
+    "verify": "pnpm emit && pnpm lean:build"
+  },
+  "devDependencies": {
+    "effect-lean": "workspace:*"
+  }
+}

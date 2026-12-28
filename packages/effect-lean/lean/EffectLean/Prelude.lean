@@ -20,4 +20,7 @@ def liftExcept {R E A : Type} (m : Except E A) : EffectM R E A :=
 
 end EffectM
 
+/-- Identity combinator matching Effect's `Equivalence.make` / `Order.make` wrapper on reflexive relations. -/
+def make {A : Type} (x : A) : A := x
+
 end EffectLean

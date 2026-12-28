@@ -8,7 +8,27 @@ export {
   TsConfigParseError,
   UnsupportedSyntaxError,
 } from "./errors.js";
+export {
+  LakeLspClient,
+  type LspCheckResult,
+  type LspDiagnostic,
+} from "./lsp-client.js";
+import {
+  checkProofsIntegrityEffect,
+  parseAxiomCheckOutput,
+  type ProofCheckSummary,
+  type ProofViolation,
+  scanLeanFileForForbiddenTokens,
+} from "./proof-checker.js";
+export {
+  checkProofsIntegrityEffect,
+  parseAxiomCheckOutput,
+  type ProofCheckSummary,
+  type ProofViolation,
+  scanLeanFileForForbiddenTokens,
+};
 export { loadTsProgramEffect, parseTsConfigEffect } from "./program.js";
+export { startWatchMode, type WatchOptions } from "./watch.js";
 export {
   getEffectFnGenerator,
   isEffectFnCall,

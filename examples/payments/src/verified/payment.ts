@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from "effect";
+import { Effect, Match, Option, Schema } from "effect";
 
 export const PositiveAmountSchema = Schema.BigInt.pipe(
   Schema.check(Schema.makeFilter((n) => n > 0n)),
@@ -89,4 +89,43 @@ export function refundableOption(status: PaymentStatus): Option.Option<bigint> {
 
 export function totalRefundable(statuses: ReadonlyArray<PaymentStatus>): bigint {
   return statuses.reduce((acc, s) => acc + remainingRefundable(s), 0n);
+}
+
+export function stepPaymentSafe(status: PaymentStatus, event: PaymentEvent): PaymentStatus {
+  return Match.value(status).pipe(
+    Match.tag("Pending", (): PaymentStatus =>
+      Match.value(event).pipe(
+        Match.tag("Authorize", (e): PaymentStatus =>
+          e.amount > 0n ? { _tag: "Authorized", amount: e.amount } : status,
+        ),
+        Match.orElse(() => status),
+      ),
+    ),
+    Match.tag("Authorized", (s): PaymentStatus =>
+      Match.value(event).pipe(
+        Match.tag("Capture", (): PaymentStatus => ({ _tag: "Captured", amount: s.amount, refunded: 0n })),
+        Match.tag("Void", (): PaymentStatus => ({ _tag: "Voided" })),
+        Match.orElse(() => status),
+      ),
+    ),
+    Match.tag("Captured", (s): PaymentStatus =>
+      Match.value(event).pipe(
+        Match.tag("Refund", (e): PaymentStatus =>
+          e.amount > 0n && s.refunded + e.amount <= s.amount
+            ? { _tag: "Captured", amount: s.amount, refunded: s.refunded + e.amount }
+            : status,
+        ),
+        Match.orElse(() => status),
+      ),
+    ),
+    Match.tag("Voided", (): PaymentStatus => status),
+    Match.exhaustive,
+  );
+}
+
+export function applyEvents(
+  initial: PaymentStatus,
+  events: ReadonlyArray<PaymentEvent>,
+): PaymentStatus {
+  return events.reduce((acc, ev) => stepPaymentSafe(acc, ev), initial);
 }

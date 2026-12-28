@@ -14,11 +14,17 @@ import {
   wrapArg,
 } from "./types.js";
 
+function formatTypeParams(typeParams?: ts.NodeArray<ts.TypeParameterDeclaration>): string {
+  if (!typeParams || typeParams.length === 0) return "";
+  return `{${typeParams.map((tp) => tp.name.text).join(" ")} : Type}`;
+}
+
 export const emitFunctionDecl = Effect.fnUntraced(function* (
   stmt: ts.FunctionDeclaration,
   baseCtx: EmitContext,
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const name = leanIdent(stmt.name!.text);
+  const tparamsStr = formatTypeParams(stmt.typeParameters);
   const paramsStr = yield* formatParams(stmt.parameters, baseCtx.sourceFile);
   const ret = yield* parseReturnType(stmt.type, baseCtx.sourceFile);
 
@@ -33,7 +39,7 @@ export const emitFunctionDecl = Effect.fnUntraced(function* (
 
   const body = yield* emitBlock(stmt.body!.statements, fnCtx);
   const wrapped = ret.mode === "effectM" ? `fun env =>\n${indent(body, 2)}` : body;
-  const sig = paramsStr.length > 0 ? `${name} ${paramsStr}` : name;
+  const sig = [name, tparamsStr, paramsStr].filter((s) => s.length > 0).join(" ");
   return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}`;
 });
 
@@ -43,8 +49,24 @@ export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
   baseCtx: EmitContext,
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const name = leanIdent(rawName);
+  const tparamsStr = formatTypeParams(fn.typeParameters);
   const paramsStr = yield* formatParams(fn.parameters, baseCtx.sourceFile);
   const ret = yield* parseReturnType(fn.type, baseCtx.sourceFile);
+
+  // If return type unified `E | E2` -> `E` (e.g. Result.flatMap), keep E2 unified with E in params & tparams
+  const hasUnionErrorCollapse =
+    fn.type !== undefined &&
+    fn.type.getText(baseCtx.sourceFile).includes("E | E2") &&
+    fn.typeParameters?.some((tp) => tp.name.text === "E2");
+
+  const finalTparams = hasUnionErrorCollapse
+    ? formatTypeParams(
+        ts.factory.createNodeArray(
+          fn.typeParameters!.filter((tp) => tp.name.text !== "E2"),
+        ),
+      )
+    : tparamsStr;
+  const finalParams = hasUnionErrorCollapse ? paramsStr.replace(/\bE2\b/g, "E") : paramsStr;
 
   const fnCtx: EmitContext = {
     ...baseCtx,
@@ -63,7 +85,7 @@ export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
     ret.mode === "effectM" && !body.startsWith("fun env =>")
       ? `fun env =>\n${indent(body, 2)}`
       : body;
-  const sig = paramsStr.length > 0 ? `${name} ${paramsStr}` : name;
+  const sig = [name, finalTparams, finalParams].filter((s) => s.length > 0).join(" ");
   return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}`;
 });
 
@@ -279,16 +301,26 @@ export function emitExpr(
       return `(${yield* emitExpr(expr.expression, ctx, expectedTypeName)})`;
     }
     if (ts.isBigIntLiteral(expr)) return `(${expr.text.replace(/n$/, "")} : Int)`;
+    if (ts.isNumericLiteral(expr)) return `(${expr.text} : Int)`;
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+      return yield* emitLambda(expr, ctx);
+    }
     if (expr.kind === ts.SyntaxKind.TrueKeyword) return "true";
     if (expr.kind === ts.SyntaxKind.FalseKeyword) return "false";
     if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
       return JSON.stringify(expr.text);
     }
-    if (ts.isIdentifier(expr)) return leanIdent(expr.text);
+    if (ts.isIdentifier(expr)) {
+      if (expr.text === "bigint0") return "(0 : Int)";
+      return leanIdent(expr.text);
+    }
 
     if (ts.isPropertyAccessExpression(expr)) {
-      const rewritten = ctx.fieldRewrites.get(expr.getText(ctx.sourceFile));
+      const rawText = expr.getText(ctx.sourceFile);
+      const rewritten = ctx.fieldRewrites.get(rawText);
       if (rewritten) return rewritten;
+      // Internal Effect Option primitive reference `option.none`
+      if (rawText === "option.none") return "Option.None";
       const target = yield* emitExpr(expr.expression, ctx);
       const prop = expr.name.text;
       return prop === "length" ? `(Int.ofNat ${target}.length)` : `${target}.${leanIdent(prop)}`;
@@ -299,6 +331,13 @@ export function emitExpr(
       ts.isPropertyAccessExpression(expr.expression) &&
       expr.expression.name.text === "pipe"
     ) {
+      if (isNamespaceCall(expr.expression.expression, "Match", "value")) {
+        const scrutinee = expr.expression.expression.arguments[0];
+        if (!scrutinee) {
+          return yield* unsupported(ctx.sourceFile, expr, "Match.value without argument");
+        }
+        return yield* emitMatchPipe(scrutinee, expr.arguments, ctx);
+      }
       return yield* emitPipeChain(expr.expression.expression, expr.arguments, ctx);
     }
 
@@ -376,6 +415,58 @@ export function emitExpr(
       return `(${left} ${op} ${right})`;
     }
     if (ts.isConditionalExpression(expr)) {
+      // General type-guard narrowing: `is<Variant>(x) ? thenExpr : elseExpr` on any 2-variant ADT (Option, Result, etc.)
+      if (
+        ts.isCallExpression(expr.condition) &&
+        ts.isIdentifier(expr.condition.expression) &&
+        expr.condition.expression.text.startsWith("is") &&
+        expr.condition.arguments.length === 1 &&
+        ts.isIdentifier(expr.condition.arguments[0]!)
+      ) {
+        const guardTag = expr.condition.expression.text.slice(2);
+        const scrutinee = expr.condition.arguments[0]!.text;
+        const unionInfo = [...ctx.unions.values()].find(
+          (u) => u.variants.size === 2 && u.variants.has(guardTag),
+        );
+
+        if (unionInfo) {
+          const matchedVariant = unionInfo.variants.get(guardTag)!;
+          const otherVariant = [...unionInfo.variants.values()].find((v) => v.tag !== guardTag)!;
+
+          const buildBranch = (
+            variant: { readonly tag: string; readonly fields: ReadonlyArray<{ readonly name: string }> },
+            branchExpr: ts.Expression,
+          ): EmitEffect<string> =>
+            Effect.gen(function* () {
+              const rewrites = new Map(ctx.fieldRewrites);
+              const binders = variant.fields.map((f) => {
+                const binder = leanIdent(`${scrutinee}_${f.name}`);
+                rewrites.set(`${scrutinee}.${f.name}`, binder);
+                return binder;
+              });
+              const pat =
+                binders.length > 0 ? `.${variant.tag} ${binders.join(" ")}` : `.${variant.tag}`;
+
+              // Unwrap TS's zero-cost identity cast `self as unknown as Result<A2, E>` into a well-typed constructor
+              const unwrapped = unwrapAsCast(branchExpr);
+              if (ts.isIdentifier(unwrapped) && unwrapped.text === scrutinee) {
+                const ctor =
+                  binders.length > 0
+                    ? `${unionInfo.typeName}.${variant.tag} ${binders.join(" ")}`
+                    : `${unionInfo.typeName}.${variant.tag}`;
+                return `| ${pat} => ${ctor}`;
+              }
+
+              const emitted = yield* emitExpr(branchExpr, { ...ctx, fieldRewrites: rewrites }, expectedTypeName);
+              return `| ${pat} => ${emitted}`;
+            });
+
+          const arm1 = yield* buildBranch(matchedVariant, expr.whenTrue);
+          const arm2 = yield* buildBranch(otherVariant, expr.whenFalse);
+          return `(match ${leanIdent(scrutinee)} with\n${arm1}\n${arm2})`;
+        }
+      }
+
       const cond = yield* emitExpr(expr.condition, ctx);
       const whenTrue = yield* emitExpr(expr.whenTrue, ctx, expectedTypeName);
       const whenFalse = yield* emitExpr(expr.whenFalse, ctx, expectedTypeName);
@@ -386,12 +477,83 @@ export function emitExpr(
       const args = yield* Effect.forEach(expr.arguments, (a) =>
         emitExpr(a, ctx).pipe(Effect.map(wrapArg)),
       );
-      return args.length === 0 ? callee : `(${callee} ${args.join(" ")})`;
+      if (args.length === 0) {
+        // Calling a zero-arg thunk like `onNone()` or `that()` passes `()` unless it's `none()`
+        return callee === "none" ? "none" : `(${callee} ())`;
+      }
+      return `(${callee} ${args.join(" ")})`;
     }
 
     return yield* unsupported(ctx.sourceFile, expr, "expression");
   });
 }
+
+const emitMatchPipe = Effect.fnUntraced(function* (
+  scrutineeExpr: ts.Expression,
+  steps: ts.NodeArray<ts.Expression>,
+  ctx: EmitContext,
+): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const scrutineeLean = yield* emitExpr(scrutineeExpr, ctx);
+  const unionInfo = findUnionForType(ctx.checker.getTypeAtLocation(scrutineeExpr), ctx);
+  const arms: Array<string> = [];
+
+  for (const step of steps) {
+    if (
+      ts.isPropertyAccessExpression(step) &&
+      ts.isIdentifier(step.expression) &&
+      step.expression.text === "Match" &&
+      step.name.text === "exhaustive"
+    ) {
+      continue;
+    }
+
+    if (isNamespaceCall(step, "Match", "tag") && step.arguments.length === 2) {
+      const tagArg = step.arguments[0]!;
+      const handlerArg = step.arguments[1]!;
+      if (!ts.isStringLiteral(tagArg)) {
+        return yield* unsupported(ctx.sourceFile, tagArg, "Match.tag tag (must be string literal)");
+      }
+      if (!ts.isArrowFunction(handlerArg) && !ts.isFunctionExpression(handlerArg)) {
+        return yield* unsupported(ctx.sourceFile, handlerArg, "Match.tag handler (must be function)");
+      }
+
+      const tag = tagArg.text;
+      const resolvedUnion = unionInfo ?? findUnionByTag(tag, ctx);
+      const variant = resolvedUnion?.variants.get(tag);
+      const paramName = handlerArg.parameters[0]?.name.getText(ctx.sourceFile);
+      const nextRewrites = new Map(ctx.fieldRewrites);
+
+      const pattern =
+        variant && variant.fields.length > 0
+          ? `.${tag} ${variant.fields
+              .map((f) => {
+                const binder = leanIdent(paramName ? `${paramName}_${f.name}` : `__m_${f.name}`);
+                if (paramName) nextRewrites.set(`${paramName}.${f.name}`, binder);
+                return binder;
+              })
+              .join(" ")}`
+          : `.${tag}`;
+
+      const branchCtx: EmitContext = { ...ctx, fieldRewrites: nextRewrites, inGenerator: false };
+      const body = ts.isBlock(handlerArg.body)
+        ? yield* emitBlock(handlerArg.body.statements, branchCtx)
+        : yield* emitEffectfulExpr(handlerArg.body, branchCtx);
+      arms.push(`| ${pattern} =>\n${indent(body, 2)}`);
+      continue;
+    }
+
+    if (isNamespaceCall(step, "Match", "orElse") && step.arguments.length === 1) {
+      const handlerArg = step.arguments[0]!;
+      const { paramName, body } = yield* emitSingleArgFnBody(handlerArg, ctx);
+      arms.push(`| ${paramName} =>\n${indent(body, 2)}`);
+      continue;
+    }
+
+    return yield* unsupported(ctx.sourceFile, step, "Match.pipe step");
+  }
+
+  return `(match ${scrutineeLean} with\n${arms.join("\n")})`;
+});
 
 const emitPipeChain = Effect.fnUntraced(function* (
   initial: ts.Expression,
@@ -420,6 +582,14 @@ const emitPipeChain = Effect.fnUntraced(function* (
           return yield* unsupported(ctx.sourceFile, tagArg, "Effect.catchTag tag (must be string literal)");
         }
         return yield* emitCatchTag(acc, tagArg.text, step.arguments[1]!, ctx);
+      }
+      if (isNamespaceCall(step, "Effect", "ensuring") && step.arguments.length === 1) {
+        const finLean = yield* emitEffectfulExpr(step.arguments[0]!, ctx);
+        return `(EffectRuntime.ensuring ${wrapArg(acc)} ${wrapArg(finLean)})`;
+      }
+      if (isNamespaceCall(step, "Effect", "onError") && step.arguments.length === 1) {
+        const { paramName, body } = yield* emitSingleArgFnBody(step.arguments[0]!, ctx, undefined, true);
+        return `(EffectRuntime.onError ${wrapArg(acc)} (fun ${paramName} => ${body}))`;
       }
       if (isNamespaceCall(step, "Option", "getOrElse") && step.arguments.length === 1) {
         return `(${acc}.getD ${wrapArg(yield* emitThunkOrExpr(step.arguments[0]!, ctx))})`;
@@ -599,6 +769,10 @@ const emitObjectLiteral = Effect.fnUntraced(function* (
     ? `{ ${entries.join(", ")} : ${expectedTypeName} }`
     : `{ ${entries.join(", ")} }`;
 });
+
+function unwrapAsCast(expr: ts.Expression): ts.Expression {
+  return ts.isAsExpression(expr) ? unwrapAsCast(expr.expression) : expr;
+}
 
 function mapBinaryOp(token: ts.BinaryOperatorToken, sourceFile: ts.SourceFile): EmitEffect<string> {
   switch (token.kind) {

@@ -139,45 +139,24 @@ namespace Semaphore
 def make (permits : Nat) : Semaphore :=
   { maxPermits := permits, available := permits }
 
-def Valid (s : Semaphore) : Prop :=
-  s.available ≤ s.maxPermits
-
 def tryAcquire (s : Semaphore) (n : Nat) : Bool × Semaphore :=
   if n ≤ s.available then
     (true, { s with available := s.available - n })
   else
     (false, s)
 
+/-- Matches real `effect@4.2.2` `Semaphore.release`: unconditionally adds `n` permits. -/
 def release (s : Semaphore) (n : Nat) : Semaphore :=
-  { s with available := Nat.min s.maxPermits (s.available + n) }
-
-theorem make_valid (p : Nat) : Valid (make p) := Nat.le_refl p
-
-theorem tryAcquire_preserves_valid (s : Semaphore) (n : Nat) (hv : Valid s) :
-    Valid (tryAcquire s n).2 := by
-  unfold Valid at hv ⊢
-  unfold tryAcquire
-  split
-  · dsimp only; omega
-  · exact hv
-
-theorem release_preserves_valid (s : Semaphore) (n : Nat) :
-    Valid (release s n) := by
-  unfold Valid release
-  exact Nat.min_le_left _ _
+  { s with available := s.available + n }
 
 theorem acquire_then_release_restores (s : Semaphore) (n : Nat)
-    (hv : Valid s) (hle : n ≤ s.available) :
+    (hle : n ≤ s.available) :
     release (tryAcquire s n).2 n = s := by
-  unfold Valid at hv
   unfold tryAcquire release
   simp only [hle, ↓reduceIte]
   have hsub : s.available - n + n = s.available := Nat.sub_add_cancel hle
-  have heq : Nat.min s.maxPermits (s.available - n + n) = s.available := by
-    rw [hsub]
-    exact Nat.min_eq_right hv
   cases s
-  simp only [heq]
+  simp only [hsub]
 
 end Semaphore
 

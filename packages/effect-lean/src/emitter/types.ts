@@ -9,6 +9,8 @@ export interface EmitOptions {
   readonly preludeModule?: string;
   /** Lean namespace opened from the prelude (default: "EffectLean") */
   readonly preludeNamespace?: string;
+  /** Optional allowlist of exported symbol names to emit (selective extraction). */
+  readonly symbols?: ReadonlySet<string>;
 }
 
 export interface EmitResult {
@@ -31,11 +33,13 @@ export interface UnionVariant {
 
 export interface UnionInfo {
   readonly typeName: string;
+  readonly typeParams?: ReadonlyArray<string>;
   readonly variants: ReadonlyMap<string, UnionVariant>;
 }
 
 export interface StructInfo {
   readonly typeName: string;
+  readonly typeParams?: ReadonlyArray<string>;
   readonly fields: ReadonlyArray<VariantField>;
   readonly hasFunctionField: boolean;
 }

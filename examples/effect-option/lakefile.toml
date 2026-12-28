@@ -1,0 +1,28 @@
+name = "EffectOption"
+version = "0.1.0"
+defaultTargets = ["EffectOption"]
+
+[[require]]
+name = "EffectLean"
+path = "../../packages/effect-lean/lean"
+
+[[lean_lib]]
+name = "EffectOption"
+roots = [
+  "EffectOption.Generated.Option",
+  "EffectOption.OptionLaws",
+  "EffectOption.Generated.Result",
+  "EffectOption.ResultLaws",
+  "EffectOption.Generated.Exit",
+  "EffectOption.ExitLaws",
+  "EffectOption.Generated.Equivalence",
+  "EffectOption.EquivalenceLaws",
+  "EffectOption.Generated.Order",
+  "EffectOption.OrderLaws",
+  "EffectOption.Generated.Predicate",
+  "EffectOption.PredicateLaws",
+  "EffectOption.Generated.BigInt",
+  "EffectOption.BigIntLaws",
+  "EffectOption.Generated.Combiner",
+  "EffectOption.CombinerLaws"
+]

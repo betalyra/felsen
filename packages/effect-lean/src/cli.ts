@@ -1,31 +1,49 @@
 #!/usr/bin/env node
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { Effect } from "effect";
-import { CliUsageError } from "./errors.js";
+import ts from "typescript";
+import { CliUsageError, FileSystemError } from "./errors.js";
 import { loadTsProgramEffect } from "./program.js";
+import { checkProofsIntegrityEffect } from "./proof-checker.js";
 import { lintVerifiedProgramEffect } from "./subset-linter.js";
-import { emitLeanForProgramEffect } from "./ts2lean.js";
+import {
+  emitLeanForProgramEffect,
+  emitLeanModuleEffect,
+  emitOracleForSourceFileEffect,
+  toPascalCase,
+  writeFileIfChangedEffect,
+} from "./ts2lean.js";
+import { startWatchMode } from "./watch.js";
 
 interface CliArgs {
-  readonly command: "lint" | "emit";
+  readonly command: "lint" | "emit" | "oracle" | "scaffold" | "check-proofs" | "watch";
   readonly verifiedDir: string;
   readonly outDir: string;
+  readonly lakeDir: string;
+  readonly verifyAxioms: boolean;
   readonly modulePrefix: string;
   readonly tsconfig: string;
+  readonly file?: string;
+  readonly out?: string;
+  readonly module?: string;
+  readonly prelude?: string;
+  readonly fn?: string;
+  readonly importModule?: string;
+  readonly namespace?: string;
+  readonly symbols?: ReadonlySet<string>;
 }
 
 const USAGE =
-  "Usage: effect-lean <lint|emit> [--verified-dir src/verified] [--out-dir .effect-lean/Generated] [--module-prefix Generated] [--tsconfig tsconfig.json]";
+  "Usage: effect-lean <lint|emit|oracle> [--verified-dir src/verified] [--out-dir .effect-lean/Generated] [--file path.ts --symbols a,b --out out.lean --module Mod.Name] [--fn name --import Mod --namespace Ns]";
 
 const parseFlagsEffect = (
   rest: ReadonlyArray<string>,
   acc: CliArgs,
 ): Effect.Effect<CliArgs, CliUsageError> => {
   const [flag, value, ...tail] = rest;
-  if (flag === undefined) {
-    return Effect.succeed(acc);
-  }
+  if (flag === undefined) return Effect.succeed(acc);
   if (value === undefined) {
     return Effect.fail(new CliUsageError({ message: `Missing value for flag ${flag}\n${USAGE}` }));
   }
@@ -39,6 +57,29 @@ const parseFlagsEffect = (
       return parseFlagsEffect(tail, { ...acc, modulePrefix: value });
     case "--tsconfig":
       return parseFlagsEffect(tail, { ...acc, tsconfig: value });
+    case "--file":
+      return parseFlagsEffect(tail, { ...acc, file: value });
+    case "--out":
+      return parseFlagsEffect(tail, { ...acc, out: value });
+    case "--module":
+      return parseFlagsEffect(tail, { ...acc, module: value });
+    case "--prelude":
+      return parseFlagsEffect(tail, { ...acc, prelude: value });
+    case "--fn":
+      return parseFlagsEffect(tail, { ...acc, fn: value });
+    case "--import":
+      return parseFlagsEffect(tail, { ...acc, importModule: value });
+    case "--namespace":
+      return parseFlagsEffect(tail, { ...acc, namespace: value });
+    case "--lake-dir":
+      return parseFlagsEffect(tail, { ...acc, lakeDir: value });
+    case "--verify-axioms":
+      return parseFlagsEffect(tail, { ...acc, verifyAxioms: value === "true" });
+    case "--symbols":
+      return parseFlagsEffect(tail, {
+        ...acc,
+        symbols: new Set(value.split(",").map((s) => s.trim()).filter(Boolean)),
+      });
     default:
       return Effect.fail(new CliUsageError({ message: `Unknown flag: ${flag}\n${USAGE}` }));
   }
@@ -48,7 +89,14 @@ const parseArgsEffect = Effect.fn("effect-lean.parseArgs")(function* (
   argv: ReadonlyArray<string>,
 ): Effect.fn.Return<CliArgs, CliUsageError> {
   const command = argv[2];
-  if (command !== "lint" && command !== "emit") {
+  if (
+    command !== "lint" &&
+    command !== "emit" &&
+    command !== "oracle" &&
+    command !== "scaffold" &&
+    command !== "check-proofs" &&
+    command !== "watch"
+  ) {
     return yield* new CliUsageError({ message: USAGE });
   }
 
@@ -56,6 +104,8 @@ const parseArgsEffect = Effect.fn("effect-lean.parseArgs")(function* (
     command,
     verifiedDir: "src/verified",
     outDir: ".effect-lean/Generated",
+    lakeDir: ".",
+    verifyAxioms: false,
     modulePrefix: "Generated",
     tsconfig: "tsconfig.json",
   });
@@ -63,6 +113,172 @@ const parseArgsEffect = Effect.fn("effect-lean.parseArgs")(function* (
 
 const runCli = Effect.fn("effect-lean.cli")(function* (cwd: string, argv: ReadonlyArray<string>) {
   const args = yield* parseArgsEffect(argv);
+
+  // Proof-integrity gate: ban sorry/admit/axiom/unsafe and optionally check kernel `#print axioms`
+  if (args.command === "check-proofs") {
+    const proofDir = path.resolve(cwd, args.verifiedDir);
+    const lakeDir = path.resolve(cwd, args.lakeDir);
+    const summary = yield* checkProofsIntegrityEffect({
+      proofDir,
+      lakeDir,
+      verifyKernelAxioms: args.verifyAxioms,
+    });
+    if (summary.violations.length > 0) {
+      yield* Effect.sync(() => {
+        summary.violations.forEach((v) => {
+          process.stderr.write(`${path.relative(cwd, v.file)}:${v.line} [proof-integrity] ${v.reason}\n`);
+        });
+        process.exitCode = 1;
+      });
+      return;
+    }
+    yield* Effect.sync(() => {
+      process.stdout.write(
+        `Proof integrity passed: ${summary.theoremsChecked} theorem(s) across ${summary.filesChecked} file(s), 0 sorry/admit/custom axioms.\n`,
+      );
+    });
+    return;
+  }
+
+  // Standalone watch mode (zero Vite dependency)
+  if (args.command === "watch") {
+    yield* Effect.sync(() => {
+      void startWatchMode({
+        cwd,
+        verifiedDir: args.verifiedDir,
+        outDir: args.outDir,
+        modulePrefix: args.modulePrefix,
+        tsconfig: args.tsconfig,
+        lakeDir: args.lakeDir,
+      });
+    });
+    return;
+  }
+
+  // Scaffold a collocated `<Name>Proofs.lean` file with inline BEGIN/END GENERATED markers
+  if (args.command === "scaffold") {
+    if (!args.file) {
+      return yield* new CliUsageError({
+        message: "effect-lean scaffold requires --file <path/to/module.ts>",
+      });
+    }
+    const resolvedFile = path.resolve(cwd, args.file);
+    const baseName = path.basename(resolvedFile);
+    const stem = path.basename(resolvedFile, ".ts");
+    const modulePart = toPascalCase(stem);
+    const proofPath = path.join(path.dirname(resolvedFile), `${modulePart}Proofs.lean`);
+
+    if (fs.existsSync(proofPath)) {
+      yield* Effect.sync(() => {
+        process.stdout.write(`Proof file already exists (not overwritten): ${path.relative(cwd, proofPath)}\n`);
+      });
+      return;
+    }
+
+    const scaffoldContent = [
+      `import EffectLean.Prelude`,
+      ``,
+      `/- BEGIN GENERATED: ${baseName} -/`,
+      `/- END GENERATED: ${baseName} -/`,
+      ``,
+      `namespace ${modulePart}Proofs`,
+      ``,
+      `open ${args.modulePrefix}.${modulePart}`,
+      ``,
+      `-- Add theorems over ${args.modulePrefix}.${modulePart} here`,
+      ``,
+      `end ${modulePart}Proofs`,
+      ``,
+    ].join("\n");
+
+    yield* writeFileIfChangedEffect(proofPath, scaffoldContent);
+    yield* Effect.sync(() => {
+      process.stdout.write(`Scaffolded ${path.relative(cwd, proofPath)}\n`);
+    });
+    return;
+  }
+
+  // Auto-generate a Lean 4 stdin/stdout differential oracle for a verified function
+  if (args.command === "oracle") {
+    if (!args.file || !args.fn || !args.importModule || !args.namespace || !args.out) {
+      return yield* new CliUsageError({
+        message: "effect-lean oracle requires --file, --fn, --import, --namespace, and --out",
+      });
+    }
+    const resolvedFile = path.resolve(cwd, args.file);
+    const program = ts.createProgram([resolvedFile], {
+      target: ts.ScriptTarget.ES2023,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+    });
+    const sourceFile = program.getSourceFile(resolvedFile);
+    if (!sourceFile) {
+      return yield* new FileSystemError({
+        path: resolvedFile,
+        operation: "read",
+        message: "Could not load TypeScript source file",
+      });
+    }
+
+    const content = yield* emitOracleForSourceFileEffect(sourceFile, {
+      fnName: args.fn,
+      importModule: args.importModule,
+      openNamespace: args.namespace,
+    });
+    const outPath = path.resolve(cwd, args.out);
+    yield* writeFileIfChangedEffect(outPath, content);
+    yield* Effect.sync(() => {
+      process.stdout.write(
+        `Generated oracle ${path.relative(cwd, resolvedFile)} (${args.fn}) -> ${path.relative(cwd, outPath)}\n`,
+      );
+    });
+    return;
+  }
+
+  // Selective single-file extraction mode (e.g. extracting from `node_modules/effect/src/Option.ts`)
+  if (args.command === "emit" && args.file) {
+    const resolvedFile = path.resolve(cwd, args.file);
+    const program = ts.createProgram([resolvedFile], {
+      target: ts.ScriptTarget.ES2023,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+    });
+    const sourceFile = program.getSourceFile(resolvedFile);
+    if (!sourceFile) {
+      return yield* new FileSystemError({
+        path: resolvedFile,
+        operation: "read",
+        message: "Could not load TypeScript source file",
+      });
+    }
+
+    const moduleName = args.module ?? `${args.modulePrefix}.Extracted`;
+    const content = yield* emitLeanModuleEffect(
+      sourceFile,
+      program.getTypeChecker(),
+      moduleName,
+      {
+        ...(args.symbols ? { symbols: args.symbols } : {}),
+        ...(args.prelude ? { preludeModule: args.prelude } : {}),
+      },
+    );
+
+    const outPath = path.resolve(cwd, args.out ?? path.join(args.outDir, "Extracted.lean"));
+    yield* writeFileIfChangedEffect(outPath, content);
+    yield* Effect.sync(() => {
+      process.stdout.write(
+        `Emitted ${path.relative(cwd, resolvedFile)} -> ${path.relative(cwd, outPath)} (${moduleName})\n`,
+      );
+    });
+    return;
+  }
+
   const verifiedDir = path.resolve(cwd, args.verifiedDir);
   const outDir = path.resolve(cwd, args.outDir);
 
@@ -78,6 +294,7 @@ const runCli = Effect.fn("effect-lean.cli")(function* (cwd: string, argv: Readon
 
   const emitted = yield* emitLeanForProgramEffect(program, verifiedDir, outDir, {
     modulePrefix: args.modulePrefix,
+    ...(args.symbols ? { symbols: args.symbols } : {}),
   });
 
   yield* Effect.sync(() => {

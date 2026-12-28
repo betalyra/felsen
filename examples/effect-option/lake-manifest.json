@@ -1,0 +1,14 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "EffectLean",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../../packages/effect-lean/lean",
+   "copy": false,
+   "configFile": "lakefile.toml"}],
+ "name": "EffectOption",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

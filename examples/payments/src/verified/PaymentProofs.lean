@@ -80,6 +80,34 @@ def refundableOption (status : PaymentStatus) : Option Int :=
 def totalRefundable (statuses : List PaymentStatus) : Int :=
   (statuses.foldl (fun acc s => (acc + (remainingRefundable s))) (0 : Int))
 
+def stepPaymentSafe (status : PaymentStatus) (event : PaymentEvent) : PaymentStatus :=
+  (match status with
+  | .Pending =>
+    (match event with
+    | .Authorize e_amount =>
+      (if (e_amount > (0 : Int)) then PaymentStatus.Authorized e_amount else status)
+    | _ =>
+      status)
+  | .Authorized s_amount =>
+    (match event with
+    | .Capture =>
+      (PaymentStatus.Captured s_amount (0 : Int))
+    | .Void =>
+      (PaymentStatus.Voided)
+    | _ =>
+      status)
+  | .Captured s_amount s_refunded =>
+    (match event with
+    | .Refund e_amount =>
+      (if ((e_amount > (0 : Int)) && ((s_refunded + e_amount) <= s_amount)) then PaymentStatus.Captured s_amount (s_refunded + e_amount) else status)
+    | _ =>
+      status)
+  | .Voided =>
+    status)
+
+def applyEvents (initial : PaymentStatus) (events : List PaymentEvent) : PaymentStatus :=
+  (events.foldl (fun acc ev => (stepPaymentSafe acc ev)) initial)
+
 end Generated.Payment
 /- END GENERATED: payment.ts -/
 
@@ -212,5 +240,70 @@ theorem totalRefundable_nonneg (statuses : List PaymentStatus)
     totalRefundable statuses ≥ 0 := by
   unfold totalRefundable
   exact foldl_remainingRefundable_ge statuses 0 hvalid
+
+/-- Theorem 9 (`Match` total transition): `stepPaymentSafe` preserves `Valid` for all events. -/
+theorem stepPaymentSafe_preserves_valid (s : PaymentStatus) (e : PaymentEvent)
+    (hv : Valid s) : Valid (stepPaymentSafe s e) := by
+  cases s with
+  | Pending =>
+    cases e with
+    | Authorize amt =>
+      simp only [stepPaymentSafe]
+      split
+      · simp [Valid]; omega
+      · exact hv
+    | Capture => exact hv
+    | Refund _ => exact hv
+    | Void => exact hv
+  | Authorized amt =>
+    cases e with
+    | Capture =>
+      simp only [stepPaymentSafe, Valid] at hv ⊢
+      omega
+    | Void => simp [stepPaymentSafe, Valid]
+    | Authorize _ => exact hv
+    | Refund _ => exact hv
+  | Captured amt refunded =>
+    cases e with
+    | Refund r =>
+      simp only [stepPaymentSafe]
+      split
+      · rename_i hcond
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        simp [Valid] at hv ⊢
+        omega
+      · exact hv
+    | Authorize _ => exact hv
+    | Capture => exact hv
+    | Void => exact hv
+  | Voided => exact hv
+
+/-- Theorem 10 (Multi-step Reachability Safety by Structural Induction):
+    For ANY event history of arbitrary length, `applyEvents` preserves `Valid`. -/
+theorem applyEvents_preserves_valid (s : PaymentStatus) (events : List PaymentEvent)
+    (hv : Valid s) : Valid (applyEvents s events) := by
+  unfold applyEvents
+  induction events generalizing s with
+  | nil => exact hv
+  | cons ev rest ih =>
+    simp only [List.foldl_cons]
+    exact ih (stepPaymentSafe s ev) (stepPaymentSafe_preserves_valid s ev hv)
+
+/-- Theorem 11 (Global Reachability from `Pending`):
+    Starting from `Pending`, NO event sequence of 1 or 10,000,000 events can EVER
+    reach an over-refunded or invalid payment state. -/
+theorem pending_reachable_always_valid (events : List PaymentEvent) :
+    Valid (applyEvents .Pending events) :=
+  applyEvents_preserves_valid .Pending events trivial
+
+/-- Theorem 12 (`Voided` is permanently absorbing across all event histories). -/
+theorem voided_stays_voided_forever (events : List PaymentEvent) :
+    applyEvents .Voided events = .Voided := by
+  unfold applyEvents
+  induction events with
+  | nil => rfl
+  | cons ev rest ih =>
+    simp only [List.foldl_cons, stepPaymentSafe]
+    exact ih
 
 end PaymentProofs

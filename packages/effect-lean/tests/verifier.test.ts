@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { lintSourceFile, lintSourceFileEffect } from "../src/subset-linter.js";
+import { parseAxiomCheckOutput, scanLeanFileForForbiddenTokens } from "../src/proof-checker.js";
 import { emitLeanModule, emitLeanModuleEffect } from "../src/ts2lean.js";
 
 function createVirtualProgram(code: string) {
@@ -284,5 +285,90 @@ describe("ts2lean emitter", () => {
     );
     expect(emitErr._tag).toBe("UnsupportedSyntaxError");
     expect(emitErr.line).toBeGreaterThan(0);
+  });
+
+  it("lowers Effect.ensuring and Effect.onError in .pipe(...) to EffectRuntime", () => {
+    const { program, sf } = createVirtualProgram(`
+      import { Effect } from "effect";
+
+      export function withCleanup(
+        body: Effect.Effect<bigint, string>,
+        cleanup: Effect.Effect<void, never>,
+      ): Effect.Effect<bigint, string> {
+        return body.pipe(
+          Effect.onError(() => cleanup),
+          Effect.ensuring(cleanup),
+        );
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.Cleanup");
+    expect(out).toContain("EffectRuntime.onError");
+    expect(out).toContain("EffectRuntime.ensuring");
+  });
+
+  it("lowers Effect Match.value / Match.tag / Match.exhaustive and cross-file imports", () => {
+    const { program, sf } = createVirtualProgram(`
+      import { Match } from "effect";
+      import { type Status } from "./payment.js";
+
+      export type Shape =
+        | { readonly _tag: "Circle"; readonly radius: bigint }
+        | { readonly _tag: "Point" };
+
+      export function radiusOrZero(s: Shape): bigint {
+        return Match.value(s).pipe(
+          Match.tag("Circle", (c) => c.radius),
+          Match.tag("Point", () => 0n),
+          Match.exhaustive,
+        );
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.Shapes");
+    expect(out).toContain("import Generated.Payment");
+    expect(out).toContain("open Generated.Payment");
+    expect(out).toContain("| .Circle c_radius =>");
+    expect(out).toContain("| .Point =>");
+  });
+
+  it("enforces switch-exhaustive on discriminated unions without default", () => {
+    const violations = lintSnippet(`
+      export type Color =
+        | { readonly _tag: "Red" }
+        | { readonly _tag: "Green" }
+        | { readonly _tag: "Blue" };
+
+      export function isRed(c: Color): boolean {
+        switch (c._tag) {
+          case "Red":
+            return true;
+          case "Green":
+            return false;
+        }
+        return false;
+      }
+    `);
+    expect(violations.map((v) => v.rule)).toContain("switch-exhaustive");
+  });
+
+  it("proof-checker detects sorry, admit, custom axioms, and non-standard kernel axioms", () => {
+    const scan = scanLeanFileForForbiddenTokens(
+      "Bad.lean",
+      `
+      -- comment mentioning sorry is allowed
+      axiom cheat : False
+      theorem t1 : True := by sorry
+      theorem t2 : True := trivial
+      `,
+    );
+    expect(scan.theorems).toEqual(["t1", "t2"]);
+    expect(scan.violations.length).toBe(2);
+
+    const badAxioms = parseAxiomCheckOutput(
+      `'Good.t' depends on axioms: [propext, Classical.choice, Quot.sound]\n` +
+        `'Bad.t' depends on axioms: [propext, sorryAx, cheat]\n`,
+    );
+    expect(badAxioms).toEqual([{ theoremName: "Bad.t", forbiddenAxioms: ["sorryAx", "cheat"] }]);
   });
 });

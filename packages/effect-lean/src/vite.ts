@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
 import ts from "typescript";
@@ -10,6 +11,7 @@ import {
   type TsConfigParseError,
   type UnsupportedSyntaxError,
 } from "./errors.js";
+import { LakeLspClient } from "./lsp-client.js";
 import { parseTsConfigEffect } from "./program.js";
 import { lintSourceFileEffect, lintVerifiedProgramEffect } from "./subset-linter.js";
 import {
@@ -45,6 +47,8 @@ export interface EffectLeanViteOptions {
   readonly lakeTargets?: ReadonlyArray<string>;
   /** Working directory for `lake build` relative to Vite root (default: ".") */
   readonly lakeDir?: string;
+  /** Use persistent `lake serve` LSP client in dev mode for sub-200ms proof checks (default: true) */
+  readonly useLsp?: boolean;
   /** Custom Lake runner (useful for testing) */
   readonly lakeRunner?: LakeRunner;
 }
@@ -72,6 +76,9 @@ export interface ViteServerLike {
       err: { message: string; stack: string };
     }): void;
   };
+  readonly httpServer?: {
+    on(event: string, listener: () => void): void;
+  } | null;
 }
 
 export interface VitePluginLike {
@@ -222,11 +229,13 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
   const tsconfigName = options.tsconfig ?? "tsconfig.json";
   const shouldRunLake = options.runLake ?? true;
   const lakeRel = options.lakeDir ?? ".";
+  const useLspInDev = (options.useLsp ?? true) && options.lakeRunner === undefined;
   const lakeRunner = options.lakeRunner ?? defaultLakeRunner;
 
   let root = process.cwd();
   let isBuild = false;
   let programCache: IncrementalProgramCache | undefined;
+  let lspClient: LakeLspClient | undefined;
   let logger: ViteLoggerLike = {
     info: (m) => process.stdout.write(`${m}\n`),
     warn: (m) => process.stderr.write(`${m}\n`),
@@ -296,11 +305,31 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
     }
   }
 
+  async function checkFileWithLsp(leanFile: string, content: string): Promise<void> {
+    if (!shouldRunLake) return;
+    if (!lspClient) {
+      lspClient = new LakeLspClient(path.resolve(root, lakeRel));
+    }
+    const label = path.basename(leanFile);
+    const res = await lspClient.checkFile(leanFile, content);
+    if (res.ok) {
+      logger.info(`[effect-lean] LSP verified ${label} (${res.elapsedMs}ms).`);
+    } else {
+      const msg = `[effect-lean] Lean proof check failed in ${label} (${res.elapsedMs}ms):\n${res.output}`;
+      reportError(msg);
+    }
+  }
+
   const syncTypeScriptEffect = Effect.fn("effect-lean.vite.syncTypeScript")(function* (opts: {
     readonly forceLake: boolean;
     readonly changedFile?: string;
   }): Effect.fn.Return<
-    { readonly shouldRunLake: boolean; readonly targets?: ReadonlyArray<string> },
+    {
+      readonly shouldRunLake: boolean;
+      readonly targets?: ReadonlyArray<string>;
+      readonly emittedLeanFile?: string;
+      readonly emittedContent?: string;
+    },
     SyncError
   > {
     const startedAt = performance.now();
@@ -337,6 +366,8 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
       return {
         shouldRunLake: opts.forceLake || emitted.changed,
         targets: [target],
+        emittedLeanFile: emitted.leanFile,
+        emittedContent: emitted.content,
       };
     }
 
@@ -379,7 +410,16 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
     }
 
     if (outcome.val.shouldRunLake) {
-      await runLakeBuild(opts.throwOnFailure, outcome.val.targets);
+      if (
+        !isBuild &&
+        useLspInDev &&
+        outcome.val.emittedLeanFile &&
+        outcome.val.emittedContent !== undefined
+      ) {
+        await checkFileWithLsp(outcome.val.emittedLeanFile, outcome.val.emittedContent);
+      } else {
+        await runLakeBuild(opts.throwOnFailure, outcome.val.targets);
+      }
     }
   }
 
@@ -402,6 +442,10 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
       const verifiedDir = path.resolve(root, verifiedRel);
       server.watcher.add(verifiedDir);
 
+      server.httpServer?.on("close", () => {
+        lspClient?.dispose();
+      });
+
       server.watcher.on("change", (filePath: string) => {
         const resolved = path.resolve(filePath);
         if (!resolved.startsWith(verifiedDir + path.sep)) return;
@@ -409,8 +453,13 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
         if (resolved.endsWith(".ts")) {
           void syncTypeScript({ forceLake: false, throwOnFailure: false, changedFile: resolved });
         } else if (resolved.endsWith(".lean")) {
-          const target = path.basename(resolved, ".lean");
-          void runLakeBuild(false, [target]);
+          if (useLspInDev) {
+            const content = fs.existsSync(resolved) ? fs.readFileSync(resolved, "utf8") : "";
+            void checkFileWithLsp(resolved, content);
+          } else {
+            const target = path.basename(resolved, ".lean");
+            void runLakeBuild(false, [target]);
+          }
         }
       });
 
