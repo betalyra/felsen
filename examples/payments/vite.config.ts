@@ -1,4 +1,4 @@
-import effectLean from "effect-lean/vite";
+import effectLean from "@tslean/vite";
 
 /**
  * Drop-in Vite config for automatic `lint -> ts2lean -> lake build`

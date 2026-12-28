@@ -1,0 +1,35 @@
+{
+  "name": "@tslean/effect",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Effect-TS dialect preset and Lean 4 Effect Core formalization (Runtime, Fiber, Cause, Scope, Sync, Concurrency, STM, Schedule, Layer)",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "lean"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tslean/core": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "effect": "^4.2.2",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

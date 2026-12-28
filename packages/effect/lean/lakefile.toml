@@ -1,0 +1,14 @@
+name = "EffectLean"
+version = "0.1.0"
+defaultTargets = ["EffectLean", "core-oracle"]
+
+[[require]]
+name = "TsLean"
+path = "../../core/lean"
+
+[[lean_lib]]
+name = "EffectLean"
+
+[[lean_exe]]
+name = "core-oracle"
+root = "CoreOracle"

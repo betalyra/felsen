@@ -16,8 +16,10 @@
     "effect": "^4.2.2"
   },
   "devDependencies": {
+    "@tslean/cli": "workspace:*",
+    "@tslean/effect": "workspace:*",
+    "@tslean/vite": "workspace:*",
     "@types/node": "^22.0.0",
-    "effect-lean": "workspace:*",
     "typescript": "^5.9.3",
     "vite": "^6.0.0",
     "vitest": "^3.2.7"

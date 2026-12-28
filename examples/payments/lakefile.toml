@@ -4,12 +4,12 @@ defaultTargets = ["Proofs", "payment-oracle"]
 
 [[require]]
 name = "EffectLean"
-path = "../../packages/effect-lean/lean"
+path = "../../packages/effect/lean"
 
 [[lean_lib]]
 name = "Proofs"
 srcDir = "src/verified"
-roots = ["PaymentProofs", "LedgerProofs", "RuntimeProofs"]
+roots = ["PaymentProofs", "LedgerProofs", "RuntimeProofs", "CodecProofs"]
 
 [[lean_exe]]
 name = "payment-oracle"

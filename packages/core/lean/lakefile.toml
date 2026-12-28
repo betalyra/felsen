@@ -1,0 +1,10 @@
+name = "TsLean"
+version = "0.1.0"
+defaultTargets = ["TsLean", "ts-oracle"]
+
+[[lean_lib]]
+name = "TsLean"
+
+[[lean_exe]]
+name = "ts-oracle"
+root = "TsOracle"

@@ -1,15 +1,16 @@
 {
-  "name": "effect-verified-monorepo",
+  "name": "ts-lean-monorepo",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter effect-lean build",
-    "lint:effect": "effect-tsgo tsc -p packages/effect-lean/tsconfig.json --noEmit && effect-tsgo tsc -p examples/payments/tsconfig.json --noEmit",
-    "lint:oxlint": "effect-tsgo oxlint packages examples",
+    "build": "pnpm --filter @tslean/core build && pnpm --filter @tslean/effect build && pnpm --filter @tslean/vite build && pnpm --filter @tslean/cli build",
+    "lint:effect": "effect-tsgo tsc -p packages/core/tsconfig.json --noEmit && effect-tsgo tsc -p packages/effect/tsconfig.json --noEmit && effect-tsgo tsc -p packages/vite/tsconfig.json --noEmit && effect-tsgo tsc -p packages/cli/tsconfig.json --noEmit && effect-tsgo tsc -p examples/payments/tsconfig.json --noEmit && effect-tsgo tsc -p examples/vanilla-ts/tsconfig.json --noEmit",
+    "lint:oxlint": "oxlint packages examples",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "verify": "pnpm build && pnpm lint:effect && pnpm lint:oxlint && pnpm --filter effect-lean test && pnpm --filter @examples/payments verify"
+    "verify:lean": "node scripts/verify-lean.mjs",
+    "verify": "pnpm build && pnpm lint:effect && pnpm lint:oxlint && pnpm test && pnpm verify:lean"
   },
   "devDependencies": {
     "@effect/tsgo": "^0.80.0",

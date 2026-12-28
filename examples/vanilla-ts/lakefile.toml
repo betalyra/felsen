@@ -1,0 +1,12 @@
+name = "VanillaTsExample"
+version = "0.1.0"
+defaultTargets = ["Proofs"]
+
+[[require]]
+name = "TsLean"
+path = "../../packages/core/lean"
+
+[[lean_lib]]
+name = "Proofs"
+srcDir = "src/verified"
+roots = ["PricingProofs", "RecursionProofs"]

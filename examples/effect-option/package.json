@@ -9,6 +9,7 @@
     "verify": "pnpm emit && pnpm lean:build"
   },
   "devDependencies": {
-    "effect-lean": "workspace:*"
+    "@tslean/cli": "workspace:*",
+    "@tslean/effect": "workspace:*"
   }
 }

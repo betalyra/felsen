@@ -1,0 +1,27 @@
+{
+  "name": "@tslean/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "CLI for tslean and effect-lean (lint, emit, scaffold, oracle, check-proofs, watch)",
+  "main": "./dist/cli.js",
+  "bin": {
+    "tslean": "./dist/cli.js",
+    "effect-lean": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@tslean/core": "workspace:*",
+    "@tslean/effect": "workspace:*",
+    "effect": "^4.2.2",
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}

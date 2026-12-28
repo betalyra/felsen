@@ -4,7 +4,7 @@ defaultTargets = ["EffectOption"]
 
 [[require]]
 name = "EffectLean"
-path = "../../packages/effect-lean/lean"
+path = "../../packages/effect/lean"
 
 [[lean_lib]]
 name = "EffectOption"
@@ -24,5 +24,21 @@ roots = [
   "EffectOption.Generated.BigInt",
   "EffectOption.BigIntLaws",
   "EffectOption.Generated.Combiner",
-  "EffectOption.CombinerLaws"
+  "EffectOption.CombinerLaws",
+  "EffectOption.Generated.Boolean",
+  "EffectOption.BooleanLaws",
+  "EffectOption.Generated.Function",
+  "EffectOption.FunctionLaws",
+  "EffectOption.Generated.Ordering",
+  "EffectOption.OrderingLaws",
+  "EffectOption.Generated.String",
+  "EffectOption.StringLaws",
+  "EffectOption.Generated.Array",
+  "EffectOption.ArrayLaws",
+  "EffectOption.Generated.Duration",
+  "EffectOption.DurationLaws",
+  "EffectOption.Generated.Number",
+  "EffectOption.NumberLaws",
+  "EffectOption.Generated.Reducer",
+  "EffectOption.ReducerLaws"
 ]

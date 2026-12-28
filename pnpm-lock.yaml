@@ -24,18 +24,33 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
+  examples/effect-option:
+    devDependencies:
+      '@tslean/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@tslean/effect':
+        specifier: workspace:*
+        version: link:../../packages/effect
+
   examples/payments:
     dependencies:
       effect:
         specifier: ^4.2.2
         version: 4.2.2
     devDependencies:
+      '@tslean/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@tslean/effect':
+        specifier: workspace:*
+        version: link:../../packages/effect
+      '@tslean/vite':
+        specifier: workspace:*
+        version: link:../../packages/vite
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
-      effect-lean:
-        specifier: workspace:*
-        version: link:../../packages/effect-lean
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -46,7 +61,41 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
-  packages/effect-lean:
+  examples/vanilla-ts:
+    devDependencies:
+      '@tslean/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
+
+  packages/cli:
+    dependencies:
+      '@tslean/core':
+        specifier: workspace:*
+        version: link:../core
+      '@tslean/effect':
+        specifier: workspace:*
+        version: link:../effect
+      effect:
+        specifier: ^4.2.2
+        version: 4.2.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+
+  packages/core:
     dependencies:
       effect:
         specifier: ^4.2.2
@@ -54,6 +103,47 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
+
+  packages/effect:
+    dependencies:
+      '@tslean/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.8
+      effect:
+        specifier: ^4.2.2
+        version: 4.2.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.7
+        version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
+
+  packages/vite:
+    dependencies:
+      '@tslean/core':
+        specifier: workspace:*
+        version: link:../core
+      effect:
+        specifier: ^4.2.2
+        version: 4.2.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite:
+        specifier: '>=5.0.0'
+        version: 6.4.6(@types/node@22.20.8)(tsx@4.23.16)
     devDependencies:
       '@types/node':
         specifier: ^22.0.0
