@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Effect, Schema } from "effect";
@@ -130,10 +131,9 @@ describe("compiler foundations: aliasing soundness, Tarjan SCC ordering & transi
   });
 
   it("transitively discovers dependencies from a single root symbol in real effect@4.2.2/src/Cause.ts", () => {
-    const causePath = path.resolve(
-      process.cwd(),
-      "node_modules/.pnpm/effect@4.2.2/node_modules/effect/src/Cause.ts",
-    );
+    const req = createRequire(import.meta.url);
+    const effectDir = path.dirname(req.resolve("effect/package.json"));
+    const causePath = path.join(effectDir, "src", "Cause.ts");
     const program = ts.createProgram([causePath], {
       target: ts.ScriptTarget.ES2023,
       module: ts.ModuleKind.NodeNext,
