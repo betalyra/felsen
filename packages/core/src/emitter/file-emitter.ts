@@ -4,13 +4,20 @@ import { Effect, Option } from "effect";
 import ts from "typescript";
 import { FileSystemError, type UnsupportedSyntaxError } from "../errors.js";
 import { getEffectFnGenerator, isEffectFnCall } from "../subset-linter.js";
+import { emitClassDecl } from "./class-lowering.js";
 import {
   emitArrowOrFnExpr,
   emitEffectFnDecl,
   emitExpr,
   emitFunctionDecl,
 } from "./expr-lowering.js";
+import {
+  type LeanDecl,
+  renderLeanModule,
+  renderLeanNamespaceBlock,
+} from "./lean-ast.js";
 import { tryEmitSchemaContract } from "./schema-lowering.js";
+import { buildDependencyOrder, type SymbolNode } from "./symbol-graph.js";
 import {
   collectInterface,
   collectTypeAlias,
@@ -184,22 +191,21 @@ export const emitLeanModuleEffect = Effect.fn("ts2lean.emitModule")(function* (
   moduleName: string,
   options: EmitOptions = {},
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
-  const preludeModule = options.preludeModule ?? "EffectLean.Prelude";
+  const preludeModules = (options.preludeModule ?? "EffectLean.Prelude")
+    .split(",")
+    .map((m) => m.trim())
+    .filter((m) => m.length > 0);
   const modulePrefix = options.modulePrefix ?? "Generated";
   const relImports = options.symbols ? [] : collectRelativeImports(sourceFile, modulePrefix);
   const pluginImports = Array.from(
     new Set(options.plugins?.flatMap((p) => p.extraImports ?? []) ?? []),
   );
-  const body = yield* emitLeanNamespaceBlockEffect(sourceFile, checker, moduleName, options);
-  return [
-    `-- AUTO-GENERATED FROM ${path.basename(sourceFile.fileName)} BY effect-lean — DO NOT EDIT`,
-    `import ${preludeModule}`,
-    ...pluginImports.map((m) => `import ${m}`),
-    ...relImports.map((r) => `import ${r.leanImport}`),
-    ``,
-    body.trimEnd(),
-    ``,
-  ].join("\n");
+  const bodyBlock = yield* buildLeanNamespaceBlockEffect(sourceFile, checker, moduleName, options);
+  return renderLeanModule({
+    sourceBasename: path.basename(sourceFile.fileName),
+    imports: [...preludeModules, ...pluginImports, ...relImports.map((r) => r.leanImport)],
+    body: bodyBlock,
+  });
 });
 
 export const emitLeanNamespaceBlockEffect = Effect.fn("ts2lean.emitNamespaceBlock")(function* (
@@ -208,7 +214,28 @@ export const emitLeanNamespaceBlockEffect = Effect.fn("ts2lean.emitNamespaceBloc
   moduleName: string,
   options: EmitOptions = {},
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
+  const block = yield* buildLeanNamespaceBlockEffect(sourceFile, checker, moduleName, options);
+  return renderLeanNamespaceBlock(block);
+});
+
+const buildLeanNamespaceBlockEffect = Effect.fn("ts2lean.buildNamespaceBlock")(function* (
+  sourceFile: ts.SourceFile,
+  checker: ts.TypeChecker,
+  moduleName: string,
+  options: EmitOptions = {},
+): Effect.fn.Return<
+  {
+    readonly moduleName: string;
+    readonly opens: ReadonlyArray<string>;
+    readonly decls: ReadonlyArray<LeanDecl>;
+  },
+  UnsupportedSyntaxError
+> {
   const preludeNamespace = options.preludeNamespace ?? "EffectLean";
+  const followReexports = options.followReexports ?? false;
+
+  // Build transitive dependency graph & Tarjan SCCs in dependency-first order
+  const sccs = buildDependencyOrder(sourceFile, checker, options.symbols, followReexports);
 
   const unions = new Map<string, UnionInfo>();
   const structs = new Map<string, StructInfo>();
@@ -221,21 +248,18 @@ export const emitLeanNamespaceBlockEffect = Effect.fn("ts2lean.emitNamespaceBloc
     }
   });
 
-  yield* Effect.forEach(sourceFile.statements, (stmt) =>
+  // Collect type/service metadata for all nodes in the extracted dependency graph
+  const allNodes = sccs.flatMap((scc) => scc.nodes);
+  yield* Effect.forEach(allNodes, (node) =>
     Effect.gen(function* () {
+      const stmt = node.statement;
       if (ts.isTypeAliasDeclaration(stmt)) {
-        if (options.symbols && !options.symbols.has(stmt.name.text)) return;
-        yield* collectTypeAlias(stmt, sourceFile, unions, structs, interfacesByName);
+        yield* collectTypeAlias(stmt, node.sourceFile, unions, structs, interfacesByName);
       } else if (ts.isInterfaceDeclaration(stmt)) {
-        if (options.symbols && !options.symbols.has(stmt.name.text)) return;
-        yield* collectInterface(stmt, sourceFile, structs, checker);
-      } else if (ts.isVariableStatement(stmt)) {
-        stmt.declarationList.declarations.forEach((decl) => {
-          if (ts.isIdentifier(decl.name) && decl.initializer) {
-            const svcType = extractContextServiceType(decl.initializer);
-            if (svcType) serviceTags.set(decl.name.text, svcType);
-          }
-        });
+        yield* collectInterface(stmt, node.sourceFile, structs, checker);
+      } else if (node.varDecl && ts.isIdentifier(node.varDecl.name) && node.varDecl.initializer) {
+        const svcType = extractContextServiceType(node.varDecl.initializer);
+        if (svcType) serviceTags.set(node.varDecl.name.text, svcType);
       }
     }),
   );
@@ -253,39 +277,53 @@ export const emitLeanNamespaceBlockEffect = Effect.fn("ts2lean.emitNamespaceBloc
     ...(options.plugins ? { plugins: options.plugins } : {}),
   };
 
-  const rawDeclBlocks = yield* Effect.forEach(sourceFile.statements, (stmt) =>
-    emitTopLevelStatement(stmt, baseCtx, options.symbols),
-  );
-  // Ensure any `inductive`/`structure` referenced by an earlier `structure` is emitted first
-  const flatBlocks = rawDeclBlocks.flat();
-  const typeDecls = flatBlocks.filter(
-    (b) => b.startsWith("inductive ") || b.startsWith("structure "),
-  );
-  const otherDecls = flatBlocks.filter(
-    (b) => !b.startsWith("inductive ") && !b.startsWith("structure "),
-  );
-  const orderedTypeDecls = [...typeDecls].sort((a, b) => {
-    const nameA = /^(?:inductive|structure)\s+(\w+)/.exec(a)?.[1];
-    const nameB = /^(?:inductive|structure)\s+(\w+)/.exec(b)?.[1];
-    if (nameA && new RegExp(`\\b${nameA}\\b`).test(b)) return -1;
-    if (nameB && new RegExp(`\\b${nameB}\\b`).test(a)) return 1;
-    return 0;
-  });
+  const decls: Array<LeanDecl> = [];
+  const emittedNames = new Set<string>();
+
+  for (const scc of sccs) {
+    const memberCodes: Array<string> = [];
+    for (const node of scc.nodes) {
+      if (emittedNames.has(node.name)) continue;
+      emittedNames.add(node.name);
+      const nodeCtx: EmitContext = { ...baseCtx, sourceFile: node.sourceFile };
+      const emitted = yield* emitSymbolNode(
+        node,
+        nodeCtx,
+        followReexports,
+        scc.isMutuallyRecursive,
+      );
+      memberCodes.push(...emitted.filter((c) => c.trim().length > 0));
+    }
+    if (memberCodes.length === 0) continue;
+    if (scc.isMutuallyRecursive && memberCodes.length > 1) {
+      decls.push({ kind: "mutual", members: memberCodes });
+    } else {
+      for (const code of memberCodes) {
+        decls.push({ kind: "raw", code });
+      }
+    }
+  }
 
   const modulePrefix = options.modulePrefix ?? "Generated";
   const relImports = options.symbols ? [] : collectRelativeImports(sourceFile, modulePrefix);
+  const extraPreludeOpens = Array.from(
+    new Set(
+      (options.preludeModule ?? "")
+        .split(",")
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0 && m.includes(".Generated.") && m !== preludeNamespace)
+        .map((m) => {
+          const idx = m.lastIndexOf(".");
+          return idx > 0 ? m.slice(0, idx) : m;
+        }),
+    ),
+  );
 
-  return [
-    `namespace ${moduleName}`,
-    ``,
-    `open ${preludeNamespace}`,
-    ...relImports.map((r) => `open ${r.leanNamespace}`),
-    ``,
-    ...orderedTypeDecls,
-    ...otherDecls,
-    `end ${moduleName}`,
-    ``,
-  ].join("\n");
+  return {
+    moduleName,
+    opens: [preludeNamespace, ...extraPreludeOpens, ...relImports.map((r) => r.leanNamespace)],
+    decls,
+  };
 });
 
 function unwrapDualImpl(expr: ts.Expression): ts.ArrowFunction | ts.FunctionExpression | undefined {
@@ -347,30 +385,69 @@ function tryEmitInternalEffectPrimitive(name: string, init: ts.Expression, sourc
   return undefined;
 }
 
-const emitTopLevelStatement = Effect.fnUntraced(function* (
-  stmt: ts.Statement,
+function resolveReexportTarget(
+  init: ts.Expression,
+  checker: ts.TypeChecker,
+  currentFile: ts.SourceFile,
+):
+  | { readonly kind: "expr"; readonly expr: ts.Expression; readonly sourceFile: ts.SourceFile }
+  | { readonly kind: "fn"; readonly fn: ts.FunctionDeclaration; readonly sourceFile: ts.SourceFile }
+  | undefined {
+  if (!ts.isPropertyAccessExpression(init) && !ts.isIdentifier(init)) return undefined;
+  let sym = checker.getSymbolAtLocation(init);
+  if (!sym) return undefined;
+  if ((sym.flags & ts.SymbolFlags.Alias) !== 0) {
+    sym = checker.getAliasedSymbol(sym);
+  }
+  const decl = sym.valueDeclaration ?? sym.declarations?.[0];
+  if (!decl) return undefined;
+  const targetSf = decl.getSourceFile();
+  if (targetSf.fileName === currentFile.fileName || targetSf.isDeclarationFile) return undefined;
+  if (ts.isVariableDeclaration(decl) && decl.initializer) {
+    return { kind: "expr", expr: decl.initializer, sourceFile: targetSf };
+  }
+  if (ts.isFunctionDeclaration(decl) && decl.body) {
+    return { kind: "fn", fn: decl, sourceFile: targetSf };
+  }
+  return undefined;
+}
+
+const emitSymbolNode = Effect.fnUntraced(function* (
+  node: SymbolNode,
   baseCtx: EmitContext,
-  symbols?: ReadonlySet<string>,
+  followReexports = false,
+  forceTerminationMeasure = false,
 ): Effect.fn.Return<ReadonlyArray<string>, UnsupportedSyntaxError> {
+  const stmt = node.statement;
   if (ts.isImportDeclaration(stmt)) return [];
+
+  if (ts.isClassDeclaration(stmt) && stmt.name) {
+    if (baseCtx.plugins && baseCtx.plugins.length > 0) {
+      for (const plugin of baseCtx.plugins) {
+        if (plugin.lowerClass) {
+          const lowered = yield* plugin.lowerClass(stmt, baseCtx);
+          if (lowered !== undefined) return [lowered];
+        }
+      }
+    }
+    return [yield* emitClassDecl(stmt, baseCtx)];
+  }
 
   if (ts.isTypeAliasDeclaration(stmt)) {
     const name = stmt.name.text;
-    if (symbols && !symbols.has(name)) return [];
     const union = baseCtx.unions.get(name);
-    if (union) return [emitInductive(union), ""];
+    if (union) return [emitInductive(union)];
     const struct = baseCtx.structs.get(name);
-    if (struct) return [emitStructure(struct), ""];
+    if (struct) return [emitStructure(struct)];
     const tparams =
       stmt.typeParameters && stmt.typeParameters.length > 0
         ? ` (${stmt.typeParameters.map((tp) => tp.name.text).join(" ")} : Type)`
         : "";
     const aliasLean = yield* typeNodeToLean(stmt.type, baseCtx.sourceFile);
-    return [`abbrev ${name}${tparams} := ${aliasLean}`, ""];
+    return [`abbrev ${name}${tparams} := ${aliasLean}`];
   }
 
   if (ts.isInterfaceDeclaration(stmt)) {
-    if (symbols && !symbols.has(stmt.name.text)) return [];
     const callSig = stmt.members.find(ts.isCallSignatureDeclaration);
     if (callSig && callSig.type) {
       const tparams =
@@ -381,56 +458,77 @@ const emitTopLevelStatement = Effect.fnUntraced(function* (
         p.type ? typeNodeToLean(p.type, baseCtx.sourceFile) : Effect.succeed("Unit"),
       );
       const retType = yield* typeNodeToLean(callSig.type, baseCtx.sourceFile);
-      return [`abbrev ${stmt.name.text}${tparams} := ${[...paramTypes, retType].join(" → ")}`, ""];
+      return [`abbrev ${stmt.name.text}${tparams} := ${[...paramTypes, retType].join(" → ")}`];
     }
     const struct = baseCtx.structs.get(stmt.name.text);
-    return struct ? [emitStructure(struct), ""] : [];
+    return struct ? [emitStructure(struct)] : [];
   }
 
   if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
-    if (symbols && !symbols.has(stmt.name.text)) return [];
-    return [yield* emitFunctionDecl(stmt, baseCtx), ""];
+    return [yield* emitFunctionDecl(stmt, baseCtx, forceTerminationMeasure)];
   }
 
-  if (ts.isVariableStatement(stmt)) {
-    const chunks = yield* Effect.forEach(stmt.declarationList.declarations, (decl) =>
-      Effect.gen(function* () {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) return [];
-        const name = decl.name.text;
-        if (symbols && !symbols.has(name)) return [];
-        if (baseCtx.serviceTags.has(name)) return [];
+  const decl = node.varDecl;
+  if (decl && ts.isIdentifier(decl.name) && decl.initializer) {
+    const name = decl.name.text;
+    const initializer = decl.initializer;
+    if (baseCtx.serviceTags.has(name)) return [];
 
-        const internalOpt = tryEmitInternalEffectPrimitive(name, decl.initializer, baseCtx.sourceFile);
-        if (internalOpt !== undefined) {
-          return [internalOpt, ""];
-        }
+    const internalOpt = tryEmitInternalEffectPrimitive(name, initializer, baseCtx.sourceFile);
+    if (internalOpt !== undefined) {
+      return [internalOpt];
+    }
 
-        const dualImpl = unwrapDualImpl(decl.initializer);
-        if (dualImpl) {
-          return [yield* emitArrowOrFnExpr(name, dualImpl, baseCtx), ""];
+    if (followReexports) {
+      const reexported = resolveReexportTarget(initializer, baseCtx.checker, baseCtx.sourceFile);
+      if (reexported) {
+        const targetCtx: EmitContext = { ...baseCtx, sourceFile: reexported.sourceFile };
+        if (reexported.kind === "fn") {
+          const renamed = ts.factory.updateFunctionDeclaration(
+            reexported.fn,
+            reexported.fn.modifiers,
+            reexported.fn.asteriskToken,
+            ts.factory.createIdentifier(name),
+            reexported.fn.typeParameters,
+            reexported.fn.parameters,
+            reexported.fn.type,
+            reexported.fn.body,
+          );
+          return [yield* emitFunctionDecl(renamed, targetCtx, forceTerminationMeasure)];
         }
+        const targetDual = unwrapDualImpl(reexported.expr);
+        if (targetDual) {
+          return [yield* emitArrowOrFnExpr(name, targetDual, targetCtx)];
+        }
+        if (ts.isArrowFunction(reexported.expr) || ts.isFunctionExpression(reexported.expr)) {
+          return [yield* emitArrowOrFnExpr(name, reexported.expr, targetCtx)];
+        }
+      }
+    }
 
-        const schemaEmission = yield* tryEmitSchemaContract(name, decl.initializer, baseCtx);
-        if (Option.isSome(schemaEmission)) {
-          return schemaEmission.value.length > 0 ? [schemaEmission.value, ""] : [];
-        }
+    const dualImpl = unwrapDualImpl(initializer);
+    if (dualImpl) {
+      return [yield* emitArrowOrFnExpr(name, dualImpl, baseCtx)];
+    }
 
-        if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
-          return [yield* emitArrowOrFnExpr(name, decl.initializer, baseCtx), ""];
-        }
-        if (isEffectFnCall(decl.initializer)) {
-          const genFn = getEffectFnGenerator(decl.initializer);
-          return genFn ? [yield* emitEffectFnDecl(name, genFn, baseCtx), ""] : [];
-        }
+    const schemaEmission = yield* tryEmitSchemaContract(name, initializer, baseCtx);
+    if (Option.isSome(schemaEmission)) {
+      return schemaEmission.value.length > 0 ? [schemaEmission.value] : [];
+    }
 
-        const typeAnnotation = decl.type
-          ? ` : ${yield* typeNodeToLean(decl.type, baseCtx.sourceFile)}`
-          : "";
-        const expr = yield* emitExpr(decl.initializer, baseCtx);
-        return [`def ${leanIdent(name)}${typeAnnotation} :=\n${indent(expr, 2)}`, ""];
-      }),
-    );
-    return chunks.flat();
+    if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+      return [yield* emitArrowOrFnExpr(name, initializer, baseCtx)];
+    }
+    if (isEffectFnCall(initializer)) {
+      const genFn = getEffectFnGenerator(initializer);
+      return genFn ? [yield* emitEffectFnDecl(name, genFn, baseCtx)] : [];
+    }
+
+    const typeAnnotation = decl.type
+      ? ` : ${yield* typeNodeToLean(decl.type, baseCtx.sourceFile)}`
+      : "";
+    const expr = yield* emitExpr(initializer, baseCtx);
+    return [`def ${leanIdent(name)}${typeAnnotation} :=\n${indent(expr, 2)}`];
   }
 
   return [];

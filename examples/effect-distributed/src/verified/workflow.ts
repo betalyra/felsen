@@ -61,10 +61,8 @@ export function stepWorkflow(
       switch (state.status._tag) {
         case "Running":
           return Effect.succeed({
+            ...state,
             status: { _tag: "Compensating" },
-            completedIds: state.completedIds,
-            compensatedIds: state.compensatedIds,
-            executionCount: state.executionCount,
           });
         case "Compensating":
           return Effect.fail<WorkflowError>({ _tag: "InvalidTransition" });
@@ -77,10 +75,10 @@ export function stepWorkflow(
       switch (state.status._tag) {
         case "Compensating":
           return Effect.succeed({
+            ...state,
             status: { _tag: "RolledBack" },
             completedIds: [],
             compensatedIds: state.completedIds,
-            executionCount: state.executionCount,
           });
         case "Running":
           return Effect.fail<WorkflowError>({ _tag: "InvalidTransition" });
@@ -93,10 +91,8 @@ export function stepWorkflow(
       switch (state.status._tag) {
         case "Running":
           return Effect.succeed({
+            ...state,
             status: { _tag: "Completed" },
-            completedIds: state.completedIds,
-            compensatedIds: state.compensatedIds,
-            executionCount: state.executionCount,
           });
         case "Compensating":
           return Effect.fail<WorkflowError>({ _tag: "InvalidTransition" });

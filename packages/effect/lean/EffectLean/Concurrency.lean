@@ -102,7 +102,7 @@ def stepConcurrency (st : ConcurrencyState) (act : ConcurrencyAction) : Concurre
         match f.pendingInterrupt with
         | some byId =>
           if isInterruptible f.mask then
-            completeFiber st fid (.failure (.interrupt byId))
+            completeFiber st fid (.Failure (Cause.interrupt byId))
           else
             stepRunningInstr st f
         | none =>
@@ -110,9 +110,9 @@ def stepConcurrency (st : ConcurrencyState) (act : ConcurrencyAction) : Concurre
 where
   stepRunningInstr (st : ConcurrencyState) (f : FiberCB) : ConcurrencyState :=
     match f.program with
-    | [] => completeFiber st f.id (.succeed ())
-    | .done :: _ => completeFiber st f.id (.succeed ())
-    | .failWith err :: _ => completeFiber st f.id (.failure (.fail err))
+    | [] => completeFiber st f.id (.Success ())
+    | .done :: _ => completeFiber st f.id (.Success ())
+    | .failWith err :: _ => completeFiber st f.id (.Failure (Cause.fail err))
     | .emit ev :: rest =>
       { st with
         fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }),
@@ -131,17 +131,17 @@ where
         fibers := mapFiber st.fibers f.id (fun x =>
           { x with program := rest, scope := Scope.addFinalizer x.scope ⟨finId⟩ }) }
     | .completeDeferred did val :: rest =>
-      let (_, nextDef) := Deferred.complete (st.deferreds did) (.succeed val)
+      let (_, nextDef) := Deferred.complete (st.deferreds did) (.Success val)
       { st with
         fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }),
         deferreds := fun k => if k == did then nextDef else st.deferreds k }
     | .awaitDeferred did :: rest =>
       match Deferred.poll (st.deferreds did) with
       | none => st
-      | some (.succeed _) =>
+      | some (.Success _) =>
         { st with fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }) }
-      | some (.failure cause) =>
-        completeFiber st f.id (.failure cause)
+      | some (.Failure cause) =>
+        completeFiber st f.id (.Failure cause)
     | .fork childBody :: rest =>
       let childId := st.nextId
       let child : FiberCB := {
@@ -183,10 +183,10 @@ where
       | some t =>
         match t.status with
         | .running => st
-        | .completed (.succeed ()) =>
+        | .completed (.Success ()) =>
           { st with fibers := mapFiber st.fibers f.id (fun x => { x with program := rest }) }
-        | .completed (.failure c) =>
-          completeFiber st f.id (.failure c)
+        | .completed (.Failure c) =>
+          completeFiber st f.id (.Failure c)
       | none => st
 
 def runConcurrency (st : ConcurrencyState) (sched : List ConcurrencyAction) : ConcurrencyState :=
@@ -223,7 +223,7 @@ theorem interrupt_closes_fiber_scope
     (hopen : f.scope.closed = false) :
     ∃ f' ∈ (stepConcurrency st (.tick f.id)).fibers,
       f'.id = f.id
-      ∧ f'.status = .completed (.failure (.interrupt byId))
+      ∧ f'.status = .completed (.Failure (Cause.interrupt byId))
       ∧ f'.scope.closed = true
       ∧ f'.scope.finalizers = []
       ∧ f'.scope.executed = f.scope.executed ++ f.scope.finalizers.map (·.id) := by
@@ -232,11 +232,11 @@ theorem interrupt_closes_fiber_scope
     f with
     program := [],
     scope := Scope.close f.scope,
-    status := .completed (.failure (.interrupt byId))
+    status := .completed (.Failure (Cause.interrupt byId))
   }
   have hf1_mem : f1 ∈ mapFiber st.fibers f.id (fun x =>
       { x with program := [], scope := Scope.close x.scope,
-               status := .completed (.failure (.interrupt byId)) }) := by
+               status := .completed (.Failure (Cause.interrupt byId)) }) := by
     unfold mapFiber
     rw [List.mem_map]
     refine ⟨f, hmem, ?_⟩
@@ -268,7 +268,7 @@ theorem awaitDeferred_unblocks_when_completed
     (hrun : f.status = .running)
     (hpend : f.pendingInterrupt = none)
     (hprog : f.program = .awaitDeferred did :: rest)
-    (hdef : st.deferreds did = .completed (.succeed val)) :
+    (hdef : st.deferreds did = .completed (.Success val)) :
     ∃ f' ∈ (stepConcurrency st (.tick f.id)).fibers, f'.id = f.id ∧ f'.program = rest := by
   simp only [stepConcurrency, stepConcurrency.stepRunningInstr, hfind, hrun, hpend, hprog, hdef, Deferred.poll]
   refine ⟨{ f with program := rest }, ?_, rfl, rfl⟩

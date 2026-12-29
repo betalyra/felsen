@@ -11,24 +11,24 @@ inductive WorkflowStatus where
   | Completed
   | RolledBack
   deriving Repr, DecidableEq
+
 inductive WorkflowEvent where
   | RunActivity (activityId : String)
   | FailWorkflow
   | CompensateAll
   | CompleteWorkflow
   deriving Repr, DecidableEq
+
 inductive WorkflowError where
   | InvalidTransition
   deriving Repr, DecidableEq
+
 structure WorkflowState where
   status : WorkflowStatus
   completedIds : List String
   compensatedIds : List String
   executionCount : Int
   deriving Repr, DecidableEq
-
-
-
 
 def initialWorkflowState : WorkflowState :=
   { status := WorkflowStatus.Running, completedIds := [], compensatedIds := [], executionCount := (0 : Int) }
@@ -52,7 +52,7 @@ def stepWorkflow (state : WorkflowState) (event : WorkflowEvent) : Except Workfl
   | .FailWorkflow =>
     match state.status with
     | .Running =>
-      Except.ok ({ status := WorkflowStatus.Compensating, completedIds := state.completedIds, compensatedIds := state.compensatedIds, executionCount := state.executionCount : WorkflowState })
+      Except.ok ({ state with status := WorkflowStatus.Compensating })
     | .Compensating =>
       Except.error (WorkflowError.InvalidTransition)
     | .Completed =>
@@ -62,7 +62,7 @@ def stepWorkflow (state : WorkflowState) (event : WorkflowEvent) : Except Workfl
   | .CompensateAll =>
     match state.status with
     | .Compensating =>
-      Except.ok ({ status := WorkflowStatus.RolledBack, completedIds := [], compensatedIds := state.completedIds, executionCount := state.executionCount : WorkflowState })
+      Except.ok ({ state with status := WorkflowStatus.RolledBack, completedIds := [], compensatedIds := state.completedIds })
     | .Running =>
       Except.error (WorkflowError.InvalidTransition)
     | .Completed =>
@@ -72,7 +72,7 @@ def stepWorkflow (state : WorkflowState) (event : WorkflowEvent) : Except Workfl
   | .CompleteWorkflow =>
     match state.status with
     | .Running =>
-      Except.ok ({ status := WorkflowStatus.Completed, completedIds := state.completedIds, compensatedIds := state.compensatedIds, executionCount := state.executionCount : WorkflowState })
+      Except.ok ({ state with status := WorkflowStatus.Completed })
     | .Compensating =>
       Except.error (WorkflowError.InvalidTransition)
     | .Completed =>

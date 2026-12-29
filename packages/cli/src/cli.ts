@@ -3,16 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import {
+  checkGeneratedBlockTamper,
   checkProofsIntegrityEffect,
   CliUsageError,
+  computeTheoremCoverage,
   type DialectId,
   emitLeanForProgramEffect,
   emitLeanModuleEffect,
+  emitLeanNamespaceBlockEffect,
   emitOracleForSourceFileEffect,
   FileSystemError,
   getDialectPreset,
   lintVerifiedProgramEffect,
   loadTsProgramEffect,
+  type ProofViolation,
   resolveDialectEmitOptions,
   startWatchMode,
   toPascalCase,
@@ -34,12 +38,15 @@ interface CliArgs {
   readonly outDir?: string;
   readonly lakeDir: string;
   readonly verifyAxioms: boolean;
+  readonly checkTamper: boolean;
+  readonly requireCoverage: boolean;
   readonly modulePrefix: string;
   readonly tsconfig: string;
   readonly file?: string;
   readonly out?: string;
   readonly module?: string;
   readonly prelude?: string;
+  readonly followReexports: boolean;
   readonly fn?: string;
   readonly importModule?: string;
   readonly namespace?: string;
@@ -111,6 +118,8 @@ const parseFlagsEffect = (
       return parseFlagsEffect(tail, { ...acc, module: value });
     case "--prelude":
       return parseFlagsEffect(tail, { ...acc, prelude: value });
+    case "--follow-reexports":
+      return parseFlagsEffect(tail, { ...acc, followReexports: value === "true" });
     case "--fn":
       return parseFlagsEffect(tail, { ...acc, fn: value });
     case "--import":
@@ -121,6 +130,10 @@ const parseFlagsEffect = (
       return parseFlagsEffect(tail, { ...acc, lakeDir: value });
     case "--verify-axioms":
       return parseFlagsEffect(tail, { ...acc, verifyAxioms: value === "true" });
+    case "--check-tamper":
+      return parseFlagsEffect(tail, { ...acc, checkTamper: value === "true" });
+    case "--require-coverage":
+      return parseFlagsEffect(tail, { ...acc, requireCoverage: value === "true" });
     case "--symbols":
       return parseFlagsEffect(tail, {
         ...acc,
@@ -153,6 +166,9 @@ const parseArgsEffect = Effect.fn("tslean.parseArgs")(function* (
     verifiedDir: "src/verified",
     lakeDir: ".",
     verifyAxioms: false,
+    checkTamper: false,
+    requireCoverage: false,
+    followReexports: false,
     modulePrefix: "Generated",
     tsconfig: "tsconfig.json",
   });
@@ -165,7 +181,8 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
   const preset = getDialectPreset(baseDialect);
   const effectiveOutDir = args.outDir ?? preset.defaultOutDir;
 
-  // Proof-integrity gate: ban sorry/admit/axiom/unsafe and optionally check kernel `#print axioms`
+  // Proof-integrity gate: ban sorry/admit/axiom/unsafe, check kernel `#print axioms`,
+  // optionally verify generated blocks aren't tampered and check exported-symbol theorem coverage
   if (args.command === "check-proofs") {
     const proofDir = path.resolve(cwd, args.verifiedDir);
     const lakeDir = path.resolve(cwd, args.lakeDir);
@@ -174,9 +191,65 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
       lakeDir,
       verifyKernelAxioms: args.verifyAxioms,
     });
-    if (summary.violations.length > 0) {
+    const extraViolations: Array<ProofViolation> = [];
+
+    if (args.checkTamper || args.requireCoverage) {
+      const program = yield* loadTsProgramEffect(lakeDir, args.tsconfig);
+      const checker = program.getTypeChecker();
+      const emitOpts = resolveDialectEmitOptions(baseDialect, {
+        modulePrefix: args.modulePrefix,
+        ...(isEffectCore ? { plugins: [effectCoreLoweringPlugin] } : {}),
+      });
+
+      for (const sf of program.getSourceFiles()) {
+        if (sf.isDeclarationFile) continue;
+        const resolved = path.resolve(sf.fileName);
+        if (!resolved.startsWith(proofDir + path.sep)) continue;
+        const baseName = path.basename(resolved);
+        const stem = path.basename(resolved, ".ts");
+        const modulePart = toPascalCase(stem);
+        const proofPath = path.join(path.dirname(resolved), `${modulePart}Proofs.lean`);
+        if (!fs.existsSync(proofPath)) continue;
+
+        const proofContent = fs.readFileSync(proofPath, "utf8");
+        if (args.checkTamper) {
+          const freshBlock = yield* emitLeanNamespaceBlockEffect(
+            sf,
+            checker,
+            `${args.modulePrefix}.${modulePart}`,
+            emitOpts,
+          );
+          const tamper = checkGeneratedBlockTamper(proofPath, proofContent, baseName, freshBlock);
+          if (tamper) extraViolations.push(tamper);
+        }
+
+        if (args.requireCoverage) {
+          const exportedFns: Array<string> = [];
+          sf.statements.forEach((stmt) => {
+            const isExported =
+              ts.canHaveModifiers(stmt) &&
+              (ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
+            if (!isExported) return;
+            if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+              exportedFns.push(stmt.name.text);
+            }
+          });
+          const cov = computeTheoremCoverage(exportedFns, proofContent);
+          cov.uncovered.forEach((sym) => {
+            extraViolations.push({
+              file: proofPath,
+              line: 1,
+              reason: `Exported verified function '${sym}' from ${baseName} has no theorem referencing it.`,
+            });
+          });
+        }
+      }
+    }
+
+    const allViolations = [...summary.violations, ...extraViolations];
+    if (allViolations.length > 0) {
       yield* Effect.sync(() => {
-        summary.violations.forEach((v) => {
+        allViolations.forEach((v) => {
           process.stderr.write(`${path.relative(cwd, v.file)}:${v.line} [proof-integrity] ${v.reason}\n`);
         });
         process.exitCode = 1;
@@ -184,8 +257,9 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
       return;
     }
     yield* Effect.sync(() => {
+      const tamperTag = args.checkTamper ? ", tamper-checked" : "";
       process.stdout.write(
-        `Proof integrity passed: ${summary.theoremsChecked} theorem(s) across ${summary.filesChecked} file(s), 0 sorry/admit/custom axioms.\n`,
+        `Proof integrity passed: ${summary.theoremsChecked} theorem(s) across ${summary.filesChecked} file(s), 0 sorry/admit/custom axioms${tamperTag}.\n`,
       );
     });
     return;
@@ -315,6 +389,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
     const emitOptions = resolveDialectEmitOptions(baseDialect, {
       ...(args.symbols ? { symbols: args.symbols } : {}),
       ...(args.prelude ? { preludeModule: args.prelude } : {}),
+      ...(args.followReexports ? { followReexports: true } : {}),
       ...(isEffectCore ? { plugins: [effectCoreLoweringPlugin] } : {}),
     });
     const content = yield* emitLeanModuleEffect(

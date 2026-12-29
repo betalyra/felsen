@@ -1,6 +1,10 @@
 import EffectLean.Cause
+import EffectLean.Generated.Exit
 
 namespace EffectLean.Core
+
+/-- Real Effect v4 `Exit<A, E>` extracted directly from `effect@4.2.2/src/Exit.ts`. -/
+abbrev CoreExit (E A : Type) := EffectLean.Generated.Exit.Exit A E
 
 -- ============================================================================
 -- 1. `Ref`: Atomic mutable reference

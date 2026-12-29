@@ -163,3 +163,64 @@ export const checkProofsIntegrityEffect = Effect.fn("effect-lean.checkProofs")(f
     violations: [...staticViolations, ...kernelViolations],
   };
 });
+
+export interface TheoremCoverageReport {
+  readonly covered: ReadonlyArray<string>;
+  readonly uncovered: ReadonlyArray<string>;
+}
+
+/**
+ * Verifies that the inline `BEGIN/END GENERATED` block in a collocated `*Proofs.lean` file
+ * matches a freshly emitted Lean namespace block byte-for-byte (detects staleness or hand-tampering).
+ */
+export function checkGeneratedBlockTamper(
+  proofPath: string,
+  proofContent: string,
+  tsBaseName: string,
+  freshNamespaceBlock: string,
+): ProofViolation | undefined {
+  const beginMarker = `/- BEGIN GENERATED: ${tsBaseName} -/`;
+  const endMarker = `/- END GENERATED: ${tsBaseName} -/`;
+  const beginIdx = proofContent.indexOf(beginMarker);
+  const endIdx = proofContent.indexOf(endMarker);
+  if (beginIdx === -1 || endIdx === -1 || endIdx <= beginIdx) {
+    return undefined;
+  }
+  const actual = proofContent.slice(beginIdx + beginMarker.length, endIdx).trim();
+  const expected = freshNamespaceBlock.trim();
+  if (actual !== expected) {
+    const line = proofContent.slice(0, beginIdx).split("\n").length;
+    return {
+      file: proofPath,
+      line,
+      reason: `Generated Lean block for ${tsBaseName} is stale or hand-tampered (re-run tslean emit).`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Computes which exported TypeScript symbols are referenced in hand-written Lean proofs
+ * (outside the `BEGIN/END GENERATED` block and comments).
+ */
+export function computeTheoremCoverage(
+  exportedSymbols: ReadonlyArray<string>,
+  proofContent: string,
+): TheoremCoverageReport {
+  const withoutGenerated = proofContent.replace(
+    /\/- BEGIN GENERATED:[^-]+-\/[\s\S]*?\/- END GENERATED:[^-]+-\//g,
+    "",
+  );
+  const cleaned = stripLeanComments(withoutGenerated);
+  const covered: Array<string> = [];
+  const uncovered: Array<string> = [];
+  for (const sym of exportedSymbols) {
+    const re = new RegExp(`\\b${sym}\\b`);
+    if (re.test(cleaned)) {
+      covered.push(sym);
+    } else {
+      uncovered.push(sym);
+    }
+  }
+  return { covered, uncovered };
+}

@@ -1,206 +1,189 @@
+import EffectLean.Generated.Cause
+
 namespace EffectLean.Core
 
-/-- Faithful inductive model of Effect's `Cause<E>` tree. -/
-inductive Cause (E : Type) where
-  | empty
-  | fail (error : E)
-  | die (defect : String)
-  | interrupt (fiberId : Nat)
-  | sequential (left right : Cause E)
-  | parallel (left right : Cause E)
-  deriving Repr, DecidableEq
+/-- Real Effect v4 `Reason<E>` extracted directly from `effect@4.2.2/src/Cause.ts`. -/
+abbrev Reason := EffectLean.Generated.Cause.Reason
 
-/-- Full Effect `Exit<A, E>` carrying a full `Cause E` on failure. -/
-inductive CoreExit (E A : Type) where
-  | succeed (value : A)
-  | failure (cause : Cause E)
-  deriving Repr, DecidableEq
+/-- Real Effect v4 `Cause<E>` extracted directly from `effect@4.2.2/src/Cause.ts`. -/
+abbrev Cause := EffectLean.Generated.Cause.Cause
 
 namespace Cause
 
-def isEmpty {E : Type} : Cause E → Bool
-  | .empty => true
-  | .fail _ => false
-  | .die _ => false
-  | .interrupt _ => false
-  | .sequential l r => l.isEmpty && r.isEmpty
-  | .parallel l r => l.isEmpty && r.isEmpty
+open EffectLean.Generated.Cause
 
-def failures {E : Type} : Cause E → List E
-  | .empty => []
-  | .fail e => [e]
-  | .die _ => []
-  | .interrupt _ => []
-  | .sequential l r => l.failures ++ r.failures
-  | .parallel l r => l.failures ++ r.failures
+def empty {E : Type} : Cause E := { reasons := [] }
 
-def defects {E : Type} : Cause E → List String
-  | .empty => []
-  | .fail _ => []
-  | .die msg => [msg]
-  | .interrupt _ => []
-  | .sequential l r => l.defects ++ r.defects
-  | .parallel l r => l.defects ++ r.defects
+def fail {E : Type} (error : E) : Cause E := { reasons := [.Fail error] }
 
-def interruptors {E : Type} : Cause E → List Nat
-  | .empty => []
-  | .fail _ => []
-  | .die _ => []
-  | .interrupt id => [id]
-  | .sequential l r => l.interruptors ++ r.interruptors
-  | .parallel l r => l.interruptors ++ r.interruptors
+def die {E : Type} (defect : String) : Cause E := { reasons := [.Die defect] }
 
-def isInterruptedOnly {E : Type} : Cause E → Bool
-  | .empty => true
-  | .fail _ => false
-  | .die _ => false
-  | .interrupt _ => true
-  | .sequential l r => l.isInterruptedOnly && r.isInterruptedOnly
-  | .parallel l r => l.isInterruptedOnly && r.isInterruptedOnly
+def interrupt {E : Type} (fiberId : Nat) : Cause E :=
+  { reasons := [.Interrupt (some (Int.ofNat fiberId))] }
 
-def map {E E' : Type} (f : E → E') : Cause E → Cause E'
-  | .empty => .empty
-  | .fail e => .fail (f e)
-  | .die msg => .die msg
-  | .interrupt id => .interrupt id
-  | .sequential l r => .sequential (l.map f) (r.map f)
-  | .parallel l r => .parallel (l.map f) (r.map f)
+def combine {E : Type} (left right : Cause E) : Cause E :=
+  { reasons := left.reasons ++ right.reasons }
 
-def stripFailures {E : Type} : Cause E → Cause Empty
-  | .empty => .empty
-  | .fail _ => .empty
-  | .die msg => .die msg
-  | .interrupt id => .interrupt id
-  | .sequential l r => .sequential l.stripFailures r.stripFailures
-  | .parallel l r => .parallel l.stripFailures r.stripFailures
+def isEmpty {E : Type} (c : Cause E) : Bool :=
+  c.reasons.isEmpty
 
-/-- Simplifies `empty` identity units in `sequential` and `parallel` nodes. -/
-def simplify {E : Type} : Cause E → Cause E
-  | .sequential l r =>
-    match l.simplify, r.simplify with
-    | .empty, r' => r'
-    | l', .empty => l'
-    | l', r' => .sequential l' r'
-  | .parallel l r =>
-    match l.simplify, r.simplify with
-    | .empty, r' => r'
-    | l', .empty => l'
-    | l', r' => .parallel l' r'
-  | other => other
+def failures {E : Type} (c : Cause E) : List E :=
+  c.reasons.filterMap fun
+    | .Fail e => some e
+    | _ => none
+
+def defects {E : Type} (c : Cause E) : List String :=
+  c.reasons.filterMap fun
+    | .Die msg => some msg
+    | _ => none
+
+def interruptors {E : Type} (c : Cause E) : List (Option Int) :=
+  c.reasons.filterMap fun
+    | .Interrupt fid => some fid
+    | _ => none
+
+def mapReason {E E' : Type} (f : E → E') : Reason E → Reason E'
+  | .Fail e => .Fail (f e)
+  | .Die msg => .Die msg
+  | .Interrupt fid => .Interrupt fid
+
+def map {E E' : Type} (f : E → E') (c : Cause E) : Cause E' :=
+  { reasons := c.reasons.map (mapReason f) }
+
+def stripReason {E : Type} : Reason E → Option (Reason Empty)
+  | .Fail _ => none
+  | .Die msg => some (.Die msg)
+  | .Interrupt fid => some (.Interrupt fid)
+
+def stripFailures {E : Type} (c : Cause E) : Cause Empty :=
+  { reasons := c.reasons.filterMap stripReason }
 
 -- ============================================================================
--- Algebraic Laws for `Cause`
+-- Algebraic & Predicate Laws on the Real Extracted `effect@4.2.2` `Cause`
 -- ============================================================================
 
 theorem map_id {E : Type} (c : Cause E) : c.map id = c := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr => simp [map, ihl, ihr]
-  | parallel l r ihl ihr => simp [map, ihl, ihr]
+  cases c with
+  | mk rs =>
+    simp only [map, EffectLean.Generated.Cause.Cause.mk.injEq]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r <;> simp [mapReason, ih]
 
 theorem map_comp {E E' E'' : Type} (f : E → E') (g : E' → E'') (c : Cause E) :
     (c.map f).map g = c.map (g ∘ f) := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr => simp [map, ihl, ihr]
-  | parallel l r ihl ihr => simp [map, ihl, ihr]
+  cases c with
+  | mk rs =>
+    simp only [map, EffectLean.Generated.Cause.Cause.mk.injEq, List.map_map]
+    congr 1
+    funext r
+    cases r <;> rfl
 
 theorem failures_map {E E' : Type} (f : E → E') (c : Cause E) :
     (c.map f).failures = c.failures.map f := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr => simp [map, failures, ihl, ihr]
-  | parallel l r ihl ihr => simp [map, failures, ihl, ihr]
+  cases c with
+  | mk rs =>
+    simp only [map, failures]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r <;> simp [mapReason, ih]
 
 theorem stripFailures_preserves_defects {E : Type} (c : Cause E) :
     c.stripFailures.defects = c.defects := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr => simp [stripFailures, defects, ihl, ihr]
-  | parallel l r ihl ihr => simp [stripFailures, defects, ihl, ihr]
+  cases c with
+  | mk rs =>
+    simp only [stripFailures, defects]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r <;> simp [List.filterMap_cons, stripReason, ih]
 
 theorem stripFailures_preserves_interruptors {E : Type} (c : Cause E) :
     c.stripFailures.interruptors = c.interruptors := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr => simp [stripFailures, interruptors, ihl, ihr]
-  | parallel l r ihl ihr => simp [stripFailures, interruptors, ihl, ihr]
+  cases c with
+  | mk rs =>
+    simp only [stripFailures, interruptors]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r <;> simp [List.filterMap_cons, stripReason, ih]
 
-theorem isInterruptedOnly_no_failures_or_defects {E : Type} (c : Cause E)
-    (h : c.isInterruptedOnly = true) :
+theorem hasFails_iff_failures_nonempty {E : Type} (c : Cause E) :
+    hasFails c = !c.failures.isEmpty := by
+  cases c with
+  | mk rs =>
+    simp only [hasFails, failures]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r with
+      | Fail _ => simp [isFailReason]
+      | Die _ => simpa [isFailReason] using ih
+      | Interrupt _ => simpa [isFailReason] using ih
+
+theorem hasDies_iff_defects_nonempty {E : Type} (c : Cause E) :
+    hasDies c = !c.defects.isEmpty := by
+  cases c with
+  | mk rs =>
+    simp only [hasDies, defects]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r with
+      | Fail _ => simpa [isDieReason] using ih
+      | Die _ => simp [isDieReason]
+      | Interrupt _ => simpa [isDieReason] using ih
+
+theorem hasInterrupts_iff_interruptors_nonempty {E : Type} (c : Cause E) :
+    hasInterrupts c = !c.interruptors.isEmpty := by
+  cases c with
+  | mk rs =>
+    simp only [hasInterrupts, interruptors]
+    induction rs with
+    | nil => rfl
+    | cons r rs ih =>
+      cases r with
+      | Fail _ => simpa [isInterruptReason] using ih
+      | Die _ => simpa [isInterruptReason] using ih
+      | Interrupt _ => simp [isInterruptReason]
+
+theorem hasInterruptsOnly_no_failures_or_defects {E : Type} (c : Cause E)
+    (h : hasInterruptsOnly c = true) :
     c.failures = [] ∧ c.defects = [] := by
-  induction c with
-  | empty => simp [failures, defects]
-  | fail _ => simp [isInterruptedOnly] at h
-  | die _ => simp [isInterruptedOnly] at h
-  | interrupt _ => simp [failures, defects]
-  | sequential l r ihl ihr =>
-    simp [isInterruptedOnly] at h
-    rcases ihl h.1 with ⟨hfl, hdl⟩
-    rcases ihr h.2 with ⟨hfr, hdr⟩
-    simp [failures, defects, hfl, hfr, hdl, hdr]
-  | parallel l r ihl ihr =>
-    simp [isInterruptedOnly] at h
-    rcases ihl h.1 with ⟨hfl, hdl⟩
-    rcases ihr h.2 with ⟨hfr, hdr⟩
-    simp [failures, defects, hfl, hfr, hdl, hdr]
+  cases c with
+  | mk rs =>
+    simp only [hasInterruptsOnly, Bool.and_eq_true] at h
+    have hall := h.2
+    clear h
+    simp only [failures, defects]
+    induction rs with
+    | nil => simp
+    | cons r rs ih =>
+      simp only [List.all_cons, Bool.and_eq_true] at hall
+      cases r with
+      | Fail _ => simp [isInterruptReason] at hall
+      | Die _ => simp [isInterruptReason] at hall
+      | Interrupt _ =>
+        simpa using ih hall.2
 
-theorem simplify_preserves_failures {E : Type} (c : Cause E) :
-    c.simplify.failures = c.failures := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr =>
-    simp only [simplify, failures]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [failures, ← ihl, ← ihr, hl, hr]
-  | parallel l r ihl ihr =>
-    simp only [simplify, failures]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [failures, ← ihl, ← ihr, hl, hr]
+theorem hasFails_map_invariant {E E' : Type} (f : E → E') (c : Cause E) :
+    hasFails (c.map f) = hasFails c := by
+  rw [hasFails_iff_failures_nonempty, hasFails_iff_failures_nonempty, failures_map]
+  cases c.failures <;> rfl
 
-theorem simplify_preserves_defects {E : Type} (c : Cause E) :
-    c.simplify.defects = c.defects := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr =>
-    simp only [simplify, defects]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [defects, ← ihl, ← ihr, hl, hr]
-  | parallel l r ihl ihr =>
-    simp only [simplify, defects]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [defects, ← ihl, ← ihr, hl, hr]
+theorem combine_empty_left {E : Type} (c : Cause E) :
+    combine empty c = c := by
+  cases c; rfl
 
-theorem simplify_preserves_interruptors {E : Type} (c : Cause E) :
-    c.simplify.interruptors = c.interruptors := by
-  induction c with
-  | empty => rfl
-  | fail _ => rfl
-  | die _ => rfl
-  | interrupt _ => rfl
-  | sequential l r ihl ihr =>
-    simp only [simplify, interruptors]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [interruptors, ← ihl, ← ihr, hl, hr]
-  | parallel l r ihl ihr =>
-    simp only [simplify, interruptors]
-    cases hl : l.simplify <;> cases hr : r.simplify <;> simp [interruptors, ← ihl, ← ihr, hl, hr]
+theorem combine_empty_right {E : Type} (c : Cause E) :
+    combine c empty = c := by
+  cases c; simp [combine, empty]
+
+theorem combine_assoc {E : Type} (a b c : Cause E) :
+    combine (combine a b) c = combine a (combine b c) := by
+  cases a; cases b; cases c; simp [combine, List.append_assoc]
 
 end Cause
 

@@ -9,6 +9,7 @@ export type { LintDiagnostic };
 export interface LintPlugin {
   readonly name: string;
   readonly allowedEffectImports?: ReadonlyArray<string>;
+  readonly allowClass?: (node: ts.ClassDeclaration, sourceFile: ts.SourceFile) => boolean;
   readonly checkNode?: (
     node: ts.Node,
     sourceFile: ts.SourceFile,
@@ -144,10 +145,7 @@ export function lintSourceFile(
     }
 
     if (node.kind === ts.SyntaxKind.NullKeyword) {
-      report(node, "no-null-or-undefined", "`null` is forbidden in verified modules. Use a tagged union instead.");
-    }
-    if (node.kind === ts.SyntaxKind.UndefinedKeyword) {
-      report(node, "no-null-or-undefined", "`undefined` is forbidden in verified modules. Use `void` or a tagged union instead.");
+      report(node, "no-null-or-undefined", "`null` is forbidden in verified modules. Use `T | undefined` or a tagged union instead.");
     }
 
     if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node)) {
@@ -161,7 +159,13 @@ export function lintSourceFile(
       report(node, "no-throw-or-try", "`try/catch/finally` is forbidden in verified modules. Handle errors via Effect.");
     }
 
-    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+    if (ts.isClassDeclaration(node)) {
+      const allowedByPlugin = options?.plugins?.some((p) => p.allowClass?.(node, sourceFile)) ?? false;
+      if (!allowedByPlugin) {
+        report(node, "no-class", "`class` is forbidden in verified modules. Use readonly types, pure functions, and `Context.Service`.");
+      }
+    }
+    if (ts.isClassExpression(node)) {
       report(node, "no-class", "`class` is forbidden in verified modules. Use readonly types, pure functions, and `Context.Service`.");
     }
 

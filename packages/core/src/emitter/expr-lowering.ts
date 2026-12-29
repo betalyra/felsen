@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import ts from "typescript";
 import { type UnsupportedSyntaxError } from "../errors.js";
+import { checkImperativeAliasing } from "./aliasing.js";
 import { formatParams, parseReturnType } from "./type-lowering.js";
 import {
   type EmitContext,
@@ -37,6 +38,7 @@ function extractTerminationMeasure(
   declNode: ts.Node,
   params: ts.NodeArray<ts.ParameterDeclaration>,
   sourceFile: ts.SourceFile,
+  unions: ReadonlyMap<string, UnionInfo>,
 ): string | undefined {
   const fullText = sourceFile.getFullText();
   const ranges = ts.getLeadingCommentRanges(fullText, declNode.getFullStart()) ?? [];
@@ -45,6 +47,13 @@ function extractTerminationMeasure(
     const match = /@termination_by\s+([^\n*]+)/.exec(comment);
     if (match?.[1]) {
       return match[1].trim();
+    }
+  }
+  // If any parameter is a recursive inductive ADT in `unions`, let Lean 4 use structural recursion automatically.
+  for (const p of params) {
+    if (p.type && ts.isTypeReferenceNode(p.type)) {
+      const tname = p.type.typeName.getText(sourceFile);
+      if (unions.has(tname)) return undefined;
     }
   }
   for (const p of params) {
@@ -63,9 +72,16 @@ function extractTerminationMeasure(
   return undefined;
 }
 
+function hasPartialFixpointAnnotation(declNode: ts.Node, sourceFile: ts.SourceFile): boolean {
+  const fullText = sourceFile.getFullText();
+  const ranges = ts.getLeadingCommentRanges(fullText, declNode.getFullStart()) ?? [];
+  return ranges.some((r) => /@partial_fixpoint\b/.test(fullText.slice(r.pos, r.end)));
+}
+
 export const emitFunctionDecl = Effect.fnUntraced(function* (
   stmt: ts.FunctionDeclaration,
   baseCtx: EmitContext,
+  forceTerminationMeasure = false,
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const rawName = stmt.name!.text;
   const name = leanIdent(rawName);
@@ -85,11 +101,17 @@ export const emitFunctionDecl = Effect.fnUntraced(function* (
   const body = yield* emitBlock(stmt.body!.statements, fnCtx);
   const wrapped = ret.mode === "effectM" ? `fun env =>\n${indent(body, 2)}` : body;
   const sig = [name, tparamsStr, paramsStr].filter((s) => s.length > 0).join(" ");
-  const isRec = containsSelfCall(stmt.body!, rawName);
-  const termMeasure = isRec
-    ? extractTerminationMeasure(stmt, stmt.parameters, baseCtx.sourceFile)
-    : undefined;
-  const termSuffix = termMeasure ? `\ntermination_by ${termMeasure}` : "";
+  const isPartialFix = hasPartialFixpointAnnotation(stmt, baseCtx.sourceFile);
+  const isRec = forceTerminationMeasure || containsSelfCall(stmt.body!, rawName);
+  const termMeasure =
+    !isPartialFix && isRec
+      ? extractTerminationMeasure(stmt, stmt.parameters, baseCtx.sourceFile, baseCtx.unions)
+      : undefined;
+  const termSuffix = isPartialFix
+    ? "\npartial_fixpoint"
+    : termMeasure
+      ? `\ntermination_by ${termMeasure}`
+      : "";
   return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}${termSuffix}`;
 });
 
@@ -218,11 +240,41 @@ export function emitBlock(stmts: ReadonlyArray<ts.Statement>, ctx: EmitContext):
 
     if (ts.isVariableStatement(head)) {
       const decl = head.declarationList.declarations[0];
-      if (!decl || !ts.isIdentifier(decl.name) || !decl.initializer) {
+      if (!decl || !decl.initializer) {
+        return yield* unsupported(ctx.sourceFile, head, "variable declaration");
+      }
+      const rest = yield* emitBlock(tail, ctx);
+
+      // Tuple destructuring: `const [a, b] = pair`
+      if (ts.isArrayBindingPattern(decl.name)) {
+        const names = decl.name.elements.map((el) =>
+          ts.isBindingElement(el) && ts.isIdentifier(el.name) ? leanIdent(el.name.text) : "_",
+        );
+        const rhs = yield* emitExpr(decl.initializer, ctx);
+        return `let (${names.join(", ")}) := ${rhs}\n${rest}`;
+      }
+
+      // Object destructuring: `const { x, y } = obj`
+      if (ts.isObjectBindingPattern(decl.name)) {
+        const rhs = yield* emitExpr(decl.initializer, ctx);
+        const bindings = decl.name.elements
+          .filter(ts.isBindingElement)
+          .map((el) => {
+            const prop = el.propertyName
+              ? propertyNameText(el.propertyName)
+              : ts.isIdentifier(el.name)
+                ? el.name.text
+                : "_";
+            const local = ts.isIdentifier(el.name) ? leanIdent(el.name.text) : "_";
+            return `let ${local} := __obj.${leanIdent(prop)}`;
+          });
+        return `let __obj := ${rhs}\n${bindings.join("\n")}\n${rest}`;
+      }
+
+      if (!ts.isIdentifier(decl.name)) {
         return yield* unsupported(ctx.sourceFile, head, "variable declaration");
       }
       const varName = leanIdent(decl.name.text);
-      const rest = yield* emitBlock(tail, ctx);
 
       if (ts.isYieldExpression(decl.initializer) && decl.initializer.expression) {
         const yielded = decl.initializer.expression;
@@ -366,8 +418,22 @@ function hasImperativeConstruct(stmts: ReadonlyArray<ts.Statement>): boolean {
     if (found) return;
     if (
       ts.isForOfStatement(node) ||
+      ts.isForStatement(node) ||
+      ts.isWhileStatement(node) ||
+      ts.isBreakStatement(node) ||
+      ts.isContinueStatement(node) ||
       (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Let) !== 0) ||
-      (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+      (ts.isBinaryExpression(node) &&
+        (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+          node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken ||
+          node.operatorToken.kind === ts.SyntaxKind.MinusEqualsToken ||
+          node.operatorToken.kind === ts.SyntaxKind.AsteriskEqualsToken)) ||
+      ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken)) ||
+      (ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        (node.expression.name.text === "push" || node.expression.name.text === "set"))
     ) {
       found = true;
       return;
@@ -379,12 +445,77 @@ function hasImperativeConstruct(stmts: ReadonlyArray<ts.Statement>): boolean {
   return found;
 }
 
+function collectMutatedVars(stmts: ReadonlyArray<ts.Statement>): ReadonlySet<string> {
+  const mutated = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      (node.expression.name.text === "push" || node.expression.name.text === "set") &&
+      ts.isIdentifier(node.expression.expression)
+    ) {
+      mutated.add(node.expression.expression.text);
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+        node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken ||
+        node.operatorToken.kind === ts.SyntaxKind.MinusEqualsToken ||
+        node.operatorToken.kind === ts.SyntaxKind.AsteriskEqualsToken) &&
+      ts.isIdentifier(node.left)
+    ) {
+      mutated.add(node.left.text);
+    }
+    if (
+      (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken ||
+        node.operator === ts.SyntaxKind.MinusMinusToken) &&
+      ts.isIdentifier(node.operand)
+    ) {
+      mutated.add(node.operand.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  stmts.forEach(visit);
+  return mutated;
+}
+
+function collectMapVars(stmts: ReadonlyArray<ts.Statement>): ReadonlySet<string> {
+  const maps = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isNewExpression(node.initializer) &&
+      ts.isIdentifier(node.initializer.expression) &&
+      node.initializer.expression.text === "Map"
+    ) {
+      maps.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  stmts.forEach(visit);
+  return maps;
+}
+
 function emitImperativeDoBlock(
   stmts: ReadonlyArray<ts.Statement>,
   ctx: EmitContext,
 ): EmitEffect<string> {
   return Effect.gen(function* () {
-    const lines = yield* emitDoStatements(stmts, ctx);
+    const mutatedVars = collectMutatedVars(stmts);
+    yield* checkImperativeAliasing(stmts, mutatedVars, ctx.sourceFile);
+    const mapVars = collectMapVars(stmts);
+    const nextRewrites = new Map(ctx.fieldRewrites);
+    mapVars.forEach((m) => nextRewrites.set(`__map__:${m}`, "1"));
+    const lines = yield* emitDoStatements(
+      stmts,
+      { ...ctx, fieldRewrites: nextRewrites },
+      mutatedVars,
+    );
     return `Id.run do\n${indent(lines.join("\n"), 2)}`;
   });
 }
@@ -392,6 +523,7 @@ function emitImperativeDoBlock(
 function emitDoStatements(
   stmts: ReadonlyArray<ts.Statement>,
   ctx: EmitContext,
+  mutatedVars: ReadonlySet<string> = new Set(),
 ): EmitEffect<ReadonlyArray<string>> {
   return Effect.forEach(stmts, (stmt) =>
     Effect.gen(function* () {
@@ -400,20 +532,141 @@ function emitDoStatements(
         if (!decl || !ts.isIdentifier(decl.name) || !decl.initializer) {
           return yield* unsupported(ctx.sourceFile, stmt, "variable declaration in do block");
         }
-        const isMut = (stmt.declarationList.flags & ts.NodeFlags.Let) !== 0;
+        const isMut =
+          (stmt.declarationList.flags & ts.NodeFlags.Let) !== 0 ||
+          mutatedVars.has(decl.name.text);
         const rhs = yield* emitExpr(decl.initializer, ctx);
         return isMut
           ? `let mut ${leanIdent(decl.name.text)} := ${rhs}`
           : `let ${leanIdent(decl.name.text)} := ${rhs}`;
       }
-      if (
-        ts.isExpressionStatement(stmt) &&
-        ts.isBinaryExpression(stmt.expression) &&
-        stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isIdentifier(stmt.expression.left)
-      ) {
-        const rhs = yield* emitExpr(stmt.expression.right, ctx);
-        return `${leanIdent(stmt.expression.left.text)} := ${rhs}`;
+      if (ts.isBreakStatement(stmt)) {
+        return "break";
+      }
+      if (ts.isContinueStatement(stmt)) {
+        return "continue";
+      }
+      if (ts.isExpressionStatement(stmt)) {
+        const e = stmt.expression;
+        // `out.push(x)` -> `out := out ++ [x]`
+        if (
+          ts.isCallExpression(e) &&
+          ts.isPropertyAccessExpression(e.expression) &&
+          e.expression.name.text === "push" &&
+          ts.isIdentifier(e.expression.expression)
+        ) {
+          const arrName = leanIdent(e.expression.expression.text);
+          const pushed = yield* Effect.forEach(e.arguments, (a) => emitExpr(a, ctx));
+          return `${arrName} := ${arrName} ++ [${pushed.join(", ")}]`;
+        }
+        // `map.set(k, v)` -> `map := (k, v) :: map.filter (fun p => p.1 != k)`
+        if (
+          ts.isCallExpression(e) &&
+          ts.isPropertyAccessExpression(e.expression) &&
+          e.expression.name.text === "set" &&
+          e.arguments.length === 2 &&
+          ts.isIdentifier(e.expression.expression)
+        ) {
+          const mapName = leanIdent(e.expression.expression.text);
+          const kLean = yield* emitExpr(e.arguments[0]!, ctx);
+          const vLean = yield* emitExpr(e.arguments[1]!, ctx);
+          return `${mapName} := (${kLean}, ${vLean}) :: ${mapName}.filter (fun p => p.1 != ${kLean})`;
+        }
+        // `i++` / `++i` / `i--` / `--i`
+        if (
+          (ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) &&
+          ts.isIdentifier(e.operand) &&
+          (e.operator === ts.SyntaxKind.PlusPlusToken ||
+            e.operator === ts.SyntaxKind.MinusMinusToken)
+        ) {
+          const v = leanIdent(e.operand.text);
+          const op = e.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
+          return `${v} := ${v} ${op} 1`;
+        }
+        // `x = rhs`, `x += rhs`, `x -= rhs`, `x *= rhs`
+        if (ts.isBinaryExpression(e) && ts.isIdentifier(e.left)) {
+          const v = leanIdent(e.left.text);
+          const rhs = yield* emitExpr(e.right, ctx);
+          if (e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+            return `${v} := ${rhs}`;
+          }
+          if (e.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken) {
+            return `${v} := ${v} + ${rhs}`;
+          }
+          if (e.operatorToken.kind === ts.SyntaxKind.MinusEqualsToken) {
+            return `${v} := ${v} - ${rhs}`;
+          }
+          if (e.operatorToken.kind === ts.SyntaxKind.AsteriskEqualsToken) {
+            return `${v} := ${v} * ${rhs}`;
+          }
+        }
+      }
+      // C-style `for (let i = 0; i < arr.length; i++)` -> `for (__elem, __idx) in arr.zipIdx do`
+      if (ts.isForStatement(stmt)) {
+        if (
+          stmt.initializer &&
+          ts.isVariableDeclarationList(stmt.initializer) &&
+          stmt.condition &&
+          ts.isBinaryExpression(stmt.condition) &&
+          stmt.condition.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+          ts.isIdentifier(stmt.condition.left) &&
+          ts.isPropertyAccessExpression(stmt.condition.right) &&
+          stmt.condition.right.name.text === "length"
+        ) {
+          const idxRaw = stmt.condition.left.text;
+          const idxName = leanIdent(idxRaw);
+          const arrExpr = stmt.condition.right.expression;
+          const arrRaw = arrExpr.getText(ctx.sourceFile);
+          const arrSafe = arrRaw.replace(/[^a-zA-Z0-9_]/g, "_");
+          const arrLean = yield* emitExpr(arrExpr, ctx);
+          const elemBinder = `__elem_${arrSafe}_${idxName}`;
+          const idxBinder = `__idx_${idxName}`;
+          const nextRewrites = new Map(ctx.fieldRewrites);
+          nextRewrites.set(`${arrRaw}[${idxRaw}]`, elemBinder);
+          const bodyStmts = ts.isBlock(stmt.statement) ? stmt.statement.statements : [stmt.statement];
+          const bodyLines = yield* emitDoStatements(
+            bodyStmts,
+            { ...ctx, fieldRewrites: nextRewrites },
+            mutatedVars,
+          );
+          const usesIdx = new RegExp(`\\b${idxName}\\b`).test(bodyLines.join("\n"));
+          if (usesIdx) {
+            return `for (${elemBinder}, ${idxBinder}) in ${arrLean}.zipIdx do\n${indent(
+              [`let ${idxName} : Int := Int.ofNat ${idxBinder}`, ...bodyLines].join("\n"),
+              2,
+            )}`;
+          }
+          return `for (${elemBinder}, _) in ${arrLean}.zipIdx do\n${indent(bodyLines.join("\n"), 2)}`;
+        }
+        return yield* unsupported(ctx.sourceFile, stmt, "for statement in imperative do block");
+      }
+      // Bounded `while (i < arr.length)` -> `for (__elem, _) in arr.zipIdx do`
+      if (ts.isWhileStatement(stmt)) {
+        if (
+          ts.isBinaryExpression(stmt.expression) &&
+          stmt.expression.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+          ts.isIdentifier(stmt.expression.left) &&
+          ts.isPropertyAccessExpression(stmt.expression.right) &&
+          stmt.expression.right.name.text === "length"
+        ) {
+          const idxRaw = stmt.expression.left.text;
+          const idxName = leanIdent(idxRaw);
+          const arrExpr = stmt.expression.right.expression;
+          const arrRaw = arrExpr.getText(ctx.sourceFile);
+          const arrSafe = arrRaw.replace(/[^a-zA-Z0-9_]/g, "_");
+          const arrLean = yield* emitExpr(arrExpr, ctx);
+          const elemBinder = `__elem_${arrSafe}_${idxName}`;
+          const nextRewrites = new Map(ctx.fieldRewrites);
+          nextRewrites.set(`${arrRaw}[${idxRaw}]`, elemBinder);
+          const bodyStmts = ts.isBlock(stmt.statement) ? stmt.statement.statements : [stmt.statement];
+          const bodyLines = yield* emitDoStatements(
+            bodyStmts,
+            { ...ctx, fieldRewrites: nextRewrites },
+            mutatedVars,
+          );
+          return `for (${elemBinder}, _) in ${arrLean}.zipIdx do\n${indent(bodyLines.join("\n"), 2)}`;
+        }
+        return yield* unsupported(ctx.sourceFile, stmt, "while statement in imperative do block");
       }
       if (ts.isForOfStatement(stmt)) {
         const iterLean = yield* emitExpr(stmt.expression, ctx);
@@ -425,7 +678,7 @@ function emitDoStatements(
           }
         }
         const bodyStmts = ts.isBlock(stmt.statement) ? stmt.statement.statements : [stmt.statement];
-        const bodyLines = yield* emitDoStatements(bodyStmts, ctx);
+        const bodyLines = yield* emitDoStatements(bodyStmts, ctx, mutatedVars);
         return `for ${loopVar} in ${iterLean} do\n${indent(bodyLines.join("\n"), 2)}`;
       }
       if (ts.isIfStatement(stmt)) {
@@ -433,12 +686,12 @@ function emitDoStatements(
         const thenStmts = ts.isBlock(stmt.thenStatement)
           ? stmt.thenStatement.statements
           : [stmt.thenStatement];
-        const thenLines = yield* emitDoStatements(thenStmts, ctx);
+        const thenLines = yield* emitDoStatements(thenStmts, ctx, mutatedVars);
         if (stmt.elseStatement) {
           const elseStmts = ts.isBlock(stmt.elseStatement)
             ? stmt.elseStatement.statements
             : [stmt.elseStatement];
-          const elseLines = yield* emitDoStatements(elseStmts, ctx);
+          const elseLines = yield* emitDoStatements(elseStmts, ctx, mutatedVars);
           return `if ${cond} then\n${indent(thenLines.join("\n"), 2)}\nelse\n${indent(elseLines.join("\n"), 2)}`;
         }
         return `if ${cond} then\n${indent(thenLines.join("\n"), 2)}`;
@@ -491,6 +744,17 @@ export function emitExpr(
     if (ts.isParenthesizedExpression(expr)) {
       return `(${yield* emitExpr(expr.expression, ctx, expectedTypeName)})`;
     }
+    if (ts.isAsExpression(expr)) {
+      return yield* emitExpr(expr.expression, ctx, expectedTypeName);
+    }
+    if (ts.isElementAccessExpression(expr)) {
+      const rawText = expr.getText(ctx.sourceFile);
+      const rewritten = ctx.fieldRewrites.get(rawText);
+      if (rewritten) return rewritten;
+      const arrLean = yield* emitExpr(expr.expression, ctx);
+      const idxLean = yield* emitExpr(expr.argumentExpression, ctx);
+      return `(${arrLean}[Int.toNat ${wrapArg(idxLean)}]!)`;
+    }
     if (ts.isBigIntLiteral(expr)) return `(${expr.text.replace(/n$/, "")} : Int)`;
     if (ts.isNumericLiteral(expr)) return `(${expr.text} : Int)`;
     if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
@@ -498,11 +762,15 @@ export function emitExpr(
     }
     if (expr.kind === ts.SyntaxKind.TrueKeyword) return "true";
     if (expr.kind === ts.SyntaxKind.FalseKeyword) return "false";
+    if (expr.kind === ts.SyntaxKind.ThisKeyword) {
+      return ctx.fieldRewrites.get("this") ?? "self";
+    }
     if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
       return JSON.stringify(expr.text);
     }
     if (ts.isIdentifier(expr)) {
       if (expr.text === "bigint0") return "(0 : Int)";
+      if (expr.text === "undefined") return "Option.none";
       return leanIdent(expr.text);
     }
 
@@ -514,6 +782,9 @@ export function emitExpr(
       if (rawText === "option.none") return "Option.None";
       const target = yield* emitExpr(expr.expression, ctx);
       const prop = expr.name.text;
+      if (expr.questionDotToken) {
+        return `(${target}.map (fun __o => __o.${leanIdent(prop)}))`;
+      }
       return prop === "length" ? `(Int.ofNat ${target}.length)` : `${target}.${leanIdent(prop)}`;
     }
 
@@ -542,6 +813,21 @@ export function emitExpr(
       return `Except.error (${yield* emitExpr(arg, ctx, ctx.errorTypeName)})`;
     }
     if (isEffectGenCall(expr)) return yield* emitEffectfulExpr(expr, ctx);
+
+    if (isNamespaceCall(expr, "Effect", "forEach") && expr.arguments.length === 2) {
+      const xsLean = yield* emitExpr(expr.arguments[0]!, ctx);
+      const fnLean = yield* emitLambda(expr.arguments[1]!, ctx);
+      return `(${xsLean}.mapM ${fnLean})`;
+    }
+    if (isNamespaceCall(expr, "Effect", "all") && expr.arguments.length === 1) {
+      const arg = expr.arguments[0]!;
+      if (ts.isArrayLiteralExpression(arg)) {
+        const elems = yield* Effect.forEach(arg.elements, (e) => emitExpr(e, ctx));
+        const binds = elems.map((e, i) => `let __t${i} ← ${e}`);
+        const tupleVars = elems.map((_, i) => `__t${i}`).join(", ");
+        return `(do ${binds.join("; ")}; pure (${tupleVars}))`;
+      }
+    }
 
     if (isNamespaceCall(expr, "Option", "some")) {
       const arg = expr.arguments[0];
@@ -572,6 +858,13 @@ export function emitExpr(
     if (
       ts.isNewExpression(expr) &&
       ts.isIdentifier(expr.expression) &&
+      expr.expression.text === "Map"
+    ) {
+      return "[]";
+    }
+    if (
+      ts.isNewExpression(expr) &&
+      ts.isIdentifier(expr.expression) &&
       expr.expression.text === "Set" &&
       expr.arguments &&
       expr.arguments.length === 1
@@ -584,7 +877,36 @@ export function emitExpr(
       if (method === "has" && expr.arguments.length === 1) {
         const recvLean = yield* emitExpr(recv, ctx);
         const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
+        const isMap =
+          recvType.startsWith("Map<") ||
+          recvType.startsWith("ReadonlyMap<") ||
+          (ts.isIdentifier(recv) && ctx.fieldRewrites.has(`__map__:${recv.text}`));
+        if (isMap) {
+          return `(${recvLean}.any (fun p => p.1 == ${argLean}))`;
+        }
         return `(${recvLean}.contains ${argLean})`;
+      }
+      if (method === "get" && expr.arguments.length === 1) {
+        const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
+        const isMap =
+          recvType.startsWith("Map<") ||
+          recvType.startsWith("ReadonlyMap<") ||
+          (ts.isIdentifier(recv) && ctx.fieldRewrites.has(`__map__:${recv.text}`));
+        if (isMap) {
+          const recvLean = yield* emitExpr(recv, ctx);
+          const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+          return `((${recvLean}.find? (fun p => p.1 == ${argLean})).map Prod.snd)`;
+        }
+      }
+      if (method === "slice" && (expr.arguments.length === 1 || expr.arguments.length === 2)) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const startLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        if (expr.arguments.length === 1) {
+          return `(${recvLean}.drop (Int.toNat ${startLean}))`;
+        }
+        const endLean = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
+        return `((${recvLean}.drop (Int.toNat ${startLean})).take (Int.toNat (${endLean} - ${startLean})))`;
       }
       if (
         (method === "every" || method === "some" || method === "filter" || method === "map") &&
@@ -607,6 +929,10 @@ export function emitExpr(
       const hasSpread = expr.elements.some((e) => ts.isSpreadElement(e));
       if (!hasSpread) {
         const elems = yield* Effect.forEach(expr.elements, (e) => emitExpr(e, ctx));
+        const ctxType = ctx.checker.getContextualType(expr);
+        if (ctxType && ctx.checker.isTupleType(ctxType) && elems.length >= 2) {
+          return `(${elems.join(", ")})`;
+        }
         return `[${elems.join(", ")}]`;
       }
       const parts = yield* Effect.forEach(expr.elements, (e) =>
@@ -618,11 +944,43 @@ export function emitExpr(
     }
     if (ts.isPrefixUnaryExpression(expr)) {
       const inner = yield* emitExpr(expr.operand, ctx);
-      if (expr.operator === ts.SyntaxKind.ExclamationToken) return `(!${inner})`;
+      if (expr.operator === ts.SyntaxKind.ExclamationToken) {
+        const unwrapped = ts.isParenthesizedExpression(expr.operand)
+          ? expr.operand.expression
+          : expr.operand;
+        const boolInner = isOrderComparisonExpr(unwrapped) ? `(decide ${inner})` : inner;
+        return `(!${boolInner})`;
+      }
       if (expr.operator === ts.SyntaxKind.MinusToken) return `(-${inner})`;
+      if (expr.operator === ts.SyntaxKind.TildeToken) return `(~~~${inner})`;
       return yield* unsupported(ctx.sourceFile, expr, "unary operator");
     }
     if (ts.isBinaryExpression(expr)) {
+      // Optionality checks: `x === undefined` -> `x.isNone`, `x !== undefined` -> `x.isSome`
+      if (
+        (expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+          expr.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) &&
+        ts.isIdentifier(expr.right) &&
+        expr.right.text === "undefined"
+      ) {
+        const target = yield* emitExpr(expr.left, ctx);
+        return expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+          ? `(${target}.isNone)`
+          : `(${target}.isSome)`;
+      }
+      // Tag discriminant check: `x._tag === "Tag"` / `x._tag !== "Tag"`
+      if (
+        (expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+          expr.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) &&
+        ts.isPropertyAccessExpression(expr.left) &&
+        expr.left.name.text === "_tag" &&
+        ts.isStringLiteral(expr.right)
+      ) {
+        const scrutLean = yield* emitExpr(expr.left.expression, ctx);
+        const tag = expr.right.text;
+        const isEq = expr.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken;
+        return `(match ${scrutLean} with | .${tag} .. => ${isEq ? "true" : "false"} | _ => ${isEq ? "false" : "true"})`;
+      }
       const left = yield* emitExpr(expr.left, ctx);
       const right = yield* emitExpr(expr.right, ctx);
       if (expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
@@ -642,6 +1000,11 @@ export function emitExpr(
         return `(${left} ++ ${right})`;
       }
       const op = yield* mapBinaryOp(expr.operatorToken, ctx.sourceFile);
+      if (op === "&&" || op === "||") {
+        const leftBool = isOrderComparisonExpr(expr.left) ? `(decide ${left})` : left;
+        const rightBool = isOrderComparisonExpr(expr.right) ? `(decide ${right})` : right;
+        return `(${leftBool} ${op} ${rightBool})`;
+      }
       return `(${left} ${op} ${right})`;
     }
     if (ts.isConditionalExpression(expr)) {
@@ -714,6 +1077,21 @@ export function emitExpr(
             if (lowered !== undefined) return lowered;
           }
         }
+      }
+      if (
+        ts.isIdentifier(expr.expression) &&
+        expr.expression.text === "fromIterable" &&
+        expr.arguments.length === 1
+      ) {
+        return yield* emitExpr(expr.arguments[0]!, ctx);
+      }
+      if (
+        ts.isIdentifier(expr.expression) &&
+        (expr.expression.text === "isReadonlyArrayEmpty" ||
+          expr.expression.text === "isArrayEmpty") &&
+        expr.arguments.length === 1
+      ) {
+        return `(${yield* emitExpr(expr.arguments[0]!, ctx)}.isEmpty)`;
       }
       const callee = yield* emitExpr(expr.expression, ctx);
       const args = yield* Effect.forEach(expr.arguments, (a) =>
@@ -962,9 +1340,15 @@ const emitObjectLiteral = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const props = new Map<string, ts.Expression>();
   let tagValue: string | undefined;
+  let spreadBase: ts.Expression | undefined;
 
   for (const prop of expr.properties) {
-    if (ts.isPropertyAssignment(prop)) {
+    if (ts.isSpreadAssignment(prop)) {
+      if (spreadBase !== undefined) {
+        return yield* unsupported(ctx.sourceFile, prop, "multiple object spreads");
+      }
+      spreadBase = prop.expression;
+    } else if (ts.isPropertyAssignment(prop)) {
       const key = propertyNameText(prop.name);
       if (key === "_tag" && ts.isStringLiteral(prop.initializer)) {
         tagValue = prop.initializer.text;
@@ -976,6 +1360,14 @@ const emitObjectLiteral = Effect.fnUntraced(function* (
     } else {
       return yield* unsupported(ctx.sourceFile, prop, "object literal property");
     }
+  }
+
+  if (spreadBase !== undefined) {
+    const baseLean = yield* emitExpr(spreadBase, ctx);
+    const entries = yield* Effect.forEach([...props.entries()], ([k, v]) =>
+      emitExpr(v, ctx).pipe(Effect.map((val) => `${leanIdent(k)} := ${val}`)),
+    );
+    return entries.length > 0 ? `{ ${baseLean} with ${entries.join(", ")} }` : baseLean;
   }
 
   if (tagValue !== undefined) {
@@ -1041,6 +1433,16 @@ function mapBinaryOp(token: ts.BinaryOperatorToken, sourceFile: ts.SourceFile): 
       return Effect.succeed("&&");
     case ts.SyntaxKind.BarBarToken:
       return Effect.succeed("||");
+    case ts.SyntaxKind.AmpersandToken:
+      return Effect.succeed("&&&");
+    case ts.SyntaxKind.BarToken:
+      return Effect.succeed("|||");
+    case ts.SyntaxKind.CaretToken:
+      return Effect.succeed("^^^");
+    case ts.SyntaxKind.LessThanLessThanToken:
+      return Effect.succeed("<<<");
+    case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken:
+      return Effect.succeed(">>>");
     default:
       return Effect.fail(unsupported(sourceFile, token, `binary operator ${ts.SyntaxKind[token.kind]}`));
   }

@@ -99,7 +99,7 @@ def stepPaymentSafe (status : PaymentStatus) (event : PaymentEvent) : PaymentSta
   | .Captured s_amount s_refunded =>
     (match event with
     | .Refund e_amount =>
-      (if ((e_amount > (0 : Int)) && ((s_refunded + e_amount) <= s_amount)) then PaymentStatus.Captured s_amount (s_refunded + e_amount) else status)
+      (if ((decide (e_amount > (0 : Int))) && (decide ((s_refunded + e_amount) <= s_amount))) then PaymentStatus.Captured s_amount (s_refunded + e_amount) else status)
     | _ =>
       status)
   | .Voided =>

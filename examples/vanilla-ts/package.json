@@ -6,6 +6,8 @@
   "scripts": {
     "lint:verified": "tslean lint --dialect vanilla",
     "ts2lean": "tslean emit --dialect vanilla",
+    "watch": "tslean watch --dialect vanilla",
+    "dev": "tslean watch --dialect vanilla",
     "check:proofs": "tslean check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
     "typecheck": "tsc --noEmit",
     "lean:build": "lake build",

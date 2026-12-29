@@ -49,15 +49,6 @@ importers:
         specifier: ^3.2.7
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
-  examples/effect-option:
-    devDependencies:
-      '@tslean/cli':
-        specifier: workspace:*
-        version: link:../../packages/cli
-      '@tslean/effect':
-        specifier: workspace:*
-        version: link:../../packages/effect
-
   examples/effect-uai:
     dependencies:
       effect:

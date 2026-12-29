@@ -52,7 +52,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
           allTaggedObjects = false;
           break;
         }
-        const parsed = yield* parseTaggedVariant(iface.members, sourceFile);
+        const parsed = yield* parseTaggedVariant(iface.members, sourceFile, iface.heritageClauses);
         if (Option.isNone(parsed)) {
           allTaggedObjects = false;
           break;
@@ -140,9 +140,22 @@ export const collectInterface = Effect.fnUntraced(function* (
 const parseTaggedVariant = Effect.fnUntraced(function* (
   members: ts.NodeArray<ts.TypeElement>,
   sourceFile: ts.SourceFile,
+  heritageClauses?: ts.NodeArray<ts.HeritageClause>,
 ): Effect.fn.Return<Option.Option<UnionVariant>, UnsupportedSyntaxError> {
   let tag: string | undefined;
   const fields: Array<VariantField> = [];
+
+  if (heritageClauses) {
+    for (const clause of heritageClauses) {
+      for (const expr of clause.types) {
+        for (const ta of expr.typeArguments ?? []) {
+          if (ts.isLiteralTypeNode(ta) && ts.isStringLiteral(ta.literal)) {
+            tag = ta.literal.text;
+          }
+        }
+      }
+    }
+  }
 
   for (const member of members) {
     // Strip JS-only method signatures (e.g. `[Symbol.iterator]()`) and computed protocol symbols (`[TypeId]`, `[Unify.*]`)
@@ -186,9 +199,10 @@ const parseStructMembers = Effect.fnUntraced(function* (
     if (ts.isFunctionTypeNode(member.type)) {
       hasFunctionField = true;
     }
+    const baseLean = yield* typeNodeToLean(member.type, sourceFile);
     fields.push({
       name: propName,
-      leanType: yield* typeNodeToLean(member.type, sourceFile),
+      leanType: member.questionToken ? `Option ${wrapIfCompound(baseLean)}` : baseLean,
     });
   }
 
@@ -349,6 +363,22 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
         return "Unit";
       case ts.SyntaxKind.NeverKeyword:
         return "Empty";
+      case ts.SyntaxKind.UnknownKeyword:
+        return "String";
+    }
+
+    if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
+      return yield* typeNodeToLean(node.type, sourceFile);
+    }
+
+    if (ts.isTupleTypeNode(node)) {
+      const elemTypes = yield* Effect.forEach(node.elements, (el) => {
+        const inner = ts.isNamedTupleMember(el) ? el.type : el;
+        return typeNodeToLean(inner, sourceFile).pipe(Effect.map(wrapIfCompound));
+      });
+      if (elemTypes.length === 0) return "Unit";
+      if (elemTypes.length === 1) return elemTypes[0]!;
+      return `(${elemTypes.join(" × ")})`;
     }
 
     if (ts.isTypePredicateNode(node)) {
@@ -375,19 +405,44 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
           ? `Option ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
           : "Option Unit";
       }
+      if (name === "Result.Result") {
+        const ok = node.typeArguments?.[0];
+        const err = node.typeArguments?.[1];
+        const okLean = ok ? wrapIfCompound(yield* typeNodeToLean(ok, sourceFile)) : "Unit";
+        const errLean = err ? wrapIfCompound(yield* typeNodeToLean(err, sourceFile)) : "Empty";
+        return `EffectLean.Generated.Result.Result ${okLean} ${errLean}`;
+      }
+      if (name === "Predicate.Predicate" || name === "Predicate") {
+        const elem = node.typeArguments?.[0];
+        const elemLean = elem ? wrapIfCompound(yield* typeNodeToLean(elem, sourceFile)) : "Unit";
+        return `(${elemLean} → Bool)`;
+      }
       if (name === "LazyArg") {
         const elem = node.typeArguments?.[0];
         return elem ? `(Unit → ${yield* typeNodeToLean(elem, sourceFile)})` : "(Unit → Unit)";
       }
-      if (name === "Cause.Cause") {
+      if (name === "Cause.Reason" || name === "Reason") {
         const elem = node.typeArguments?.[0];
         return elem
-          ? `EffectLean.Core.Cause ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
-          : "EffectLean.Core.Cause Empty";
+          ? `Reason ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
+          : "Reason Empty";
+      }
+      if (name === "Cause.Cause") {
+        const elem = node.typeArguments?.[0];
+        const target = sourceFile.fileName.endsWith("Exit.ts") ? "EffectLean.Core.Cause" : "Cause";
+        return elem
+          ? `${target} ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
+          : `${target} Empty`;
       }
       if (name === "NoInfer") {
         const elem = node.typeArguments?.[0];
         return elem ? yield* typeNodeToLean(elem, sourceFile) : "Unit";
+      }
+      if (name === "UInt32" || name === "BitVec32") {
+        return "BitVec 32";
+      }
+      if (name === "UInt8" || name === "BitVec8") {
+        return "BitVec 8";
       }
       if (name === "Ordering" || name === "Ordering.Ordering") {
         return "Int";
@@ -417,6 +472,12 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
     }
 
     if (ts.isUnionTypeNode(node)) {
+      const hasUndefined = node.types.some((t) => t.kind === ts.SyntaxKind.UndefinedKeyword);
+      const nonUndefined = node.types.filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword);
+      if (hasUndefined && nonUndefined.length === 1) {
+        const inner = yield* typeNodeToLean(nonUndefined[0]!, sourceFile);
+        return `Option ${wrapIfCompound(inner)}`;
+      }
       // Collapse monomorphic error unions like `E | E2` to the first type parameter `E`
       const first = node.types[0];
       if (first) return yield* typeNodeToLean(first, sourceFile);

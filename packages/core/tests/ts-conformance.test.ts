@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Arbitrary, Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
+import { verifyDifferential } from "../src/index.js";
 
 const ORACLE_BIN = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -131,5 +132,21 @@ describe("Differential Conformance: real V8/JS runtime vs Lean 4 TsLean", () => 
     });
 
     expect(jsOutputs).toEqual(leanOutputs);
+  });
+
+  it("verifyDifferential helper verifies 300 signed divmod traces in 1 call", () => {
+    const res = verifyDifferential({
+      oracleBin: ORACLE_BIN,
+      inputSchema: Schema.Struct({
+        a: Schema.Literals([-99, -7, -1, 0, 1, 7, 99]),
+        b: Schema.Literals([-5, -2, -1, 1, 2, 5]),
+      }),
+      encodeInput: ({ a, b }) => `divmod|${a}|${b}`,
+      runTs: ({ a, b }) => `${BigInt(a) / BigInt(b)},${BigInt(a) % BigInt(b)}`,
+      count: 300,
+      seed: 123,
+      stdoutPrefix: "out:",
+    });
+    expect(res).toEqual({ ok: true, tested: 300 });
   });
 });

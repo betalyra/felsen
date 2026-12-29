@@ -7,19 +7,17 @@ const lakeProjects = [
   "packages/effect/lean",
   "examples/vanilla-ts",
   "examples/payments",
-  "examples/effect-option",
   "examples/effect-uai",
   "examples/effect-distributed",
 ];
 
 const proofSuites = [
-  { verifiedDir: "packages/core/lean/TsLean", lakeDir: "packages/core/lean" },
-  { verifiedDir: "examples/vanilla-ts/src/verified", lakeDir: "examples/vanilla-ts" },
-  { verifiedDir: "examples/payments/src/verified", lakeDir: "examples/payments" },
-  { verifiedDir: "packages/effect/lean/EffectLean", lakeDir: "packages/effect/lean" },
-  { verifiedDir: "examples/effect-option/EffectOption", lakeDir: "examples/effect-option" },
-  { verifiedDir: "examples/effect-uai/src/verified", lakeDir: "examples/effect-uai" },
-  { verifiedDir: "examples/effect-distributed/src/verified", lakeDir: "examples/effect-distributed" },
+  { verifiedDir: "packages/core/lean/TsLean", lakeDir: "packages/core/lean", dialect: "vanilla", checkTamper: false },
+  { verifiedDir: "examples/vanilla-ts/src/verified", lakeDir: "examples/vanilla-ts", dialect: "vanilla", checkTamper: true },
+  { verifiedDir: "examples/payments/src/verified", lakeDir: "examples/payments", dialect: "effect", checkTamper: true },
+  { verifiedDir: "packages/effect/lean/EffectLean", lakeDir: "packages/effect/lean", dialect: "effect", checkTamper: false },
+  { verifiedDir: "examples/effect-uai/src/verified", lakeDir: "examples/effect-uai", dialect: "effect", checkTamper: true },
+  { verifiedDir: "examples/effect-distributed/src/verified", lakeDir: "examples/effect-distributed", dialect: "effect", checkTamper: true },
 ];
 
 for (const dir of lakeProjects) {
@@ -28,19 +26,21 @@ for (const dir of lakeProjects) {
 }
 
 for (const suite of proofSuites) {
-  const res = spawnSync(
-    process.execPath,
-    [
-      "packages/cli/dist/cli.js",
-      "check-proofs",
-      "--verified-dir",
-      suite.verifiedDir,
-      "--lake-dir",
-      suite.lakeDir,
-      "--verify-axioms",
-      "true",
-    ],
-    { stdio: "inherit" },
-  );
+  const args = [
+    "packages/cli/dist/cli.js",
+    "check-proofs",
+    "--dialect",
+    suite.dialect,
+    "--verified-dir",
+    suite.verifiedDir,
+    "--lake-dir",
+    suite.lakeDir,
+    "--verify-axioms",
+    "true",
+  ];
+  if (suite.checkTamper) {
+    args.push("--check-tamper", "true");
+  }
+  const res = spawnSync(process.execPath, args, { stdio: "inherit" });
   if (res.status !== 0) process.exit(res.status ?? 1);
 }

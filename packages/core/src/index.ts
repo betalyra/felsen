@@ -1,8 +1,16 @@
+export { typeNodeToLean } from "./emitter/type-lowering.js";
+export { leanIdent, propertyNameText } from "./emitter/types.js";
 export {
   type CounterexampleOptions,
   type CounterexampleResult,
   findCounterexample,
 } from "./counterexample.js";
+export {
+  type DifferentialMismatch,
+  type DifferentialVerifyOptions,
+  type DifferentialVerifyResult,
+  verifyDifferential,
+} from "./differential.js";
 export {
   type DialectId,
   effectDialectPreset,
@@ -27,11 +35,14 @@ export {
   type LspDiagnostic,
 } from "./lsp-client.js";
 export {
+  checkGeneratedBlockTamper,
   checkProofsIntegrityEffect,
+  computeTheoremCoverage,
   parseAxiomCheckOutput,
   type ProofCheckSummary,
   type ProofViolation,
   scanLeanFileForForbiddenTokens,
+  type TheoremCoverageReport,
 } from "./proof-checker.js";
 export {
   loadTsProgramEffect,

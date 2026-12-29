@@ -42,12 +42,12 @@ def runDeferredTrace (ops : List String) : String :=
     | ["complete", raw] =>
       match raw.toInt? with
       | some v =>
-        let (ok, d') := Deferred.complete d (.succeed v)
+        let (ok, d') := Deferred.complete d (.Success v)
         (d', log ++ [toString ok])
       | none => (d, log ++ ["err"])
     | ["poll"] =>
       let out := match Deferred.poll d with
-        | some (.succeed v) => s!"some:{v}"
+        | some (.Success v) => s!"some:{v}"
         | _ => "none"
       (d, log ++ [out])
     | _ => (d, log)) (Deferred.make, [])

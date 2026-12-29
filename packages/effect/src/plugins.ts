@@ -1,17 +1,48 @@
 import {
   isNamespaceCall,
+  leanIdent,
   type LintPlugin,
   type LoweringPlugin,
+  propertyNameText,
+  typeNodeToLean,
 } from "@tslean/core";
 import { Effect } from "effect";
+import ts from "typescript";
+
+function isEffectTaggedOrServiceClass(node: ts.ClassDeclaration, sourceFile: ts.SourceFile): boolean {
+  if (!node.heritageClauses) return false;
+  return node.heritageClauses.some((clause) =>
+    clause.types.some((t) => {
+      const text = t.expression.getText(sourceFile);
+      return (
+        text.startsWith("Data.TaggedError(") ||
+        text.startsWith("Schema.TaggedError(") ||
+        text.startsWith("Data.TaggedClass(") ||
+        text.startsWith("Context.Service") ||
+        text.startsWith("Effect.Service")
+      );
+    }),
+  );
+}
 
 /**
- * Base Effect-TS LintPlugin: allowlists standard verifiable Effect imports when running
- * on top of `@tslean/core`'s pure vanilla-TS mode (`dialect: "vanilla"`).
+ * Base Effect-TS LintPlugin: allowlists standard verifiable Effect imports and
+ * Effect's nominal tagged-error / service class patterns (`Data.TaggedError`,
+ * `Schema.TaggedError`, `Data.TaggedClass`, `Context.Service`, `Effect.Service`)
+ * when running on top of `@tslean/core`'s pure vanilla-TS mode.
  */
 export const effectLintPlugin: LintPlugin = {
   name: "effect",
-  allowedEffectImports: ["Effect", "Context", "Option", "Schema", "SchemaTransformation", "Match"],
+  allowedEffectImports: [
+    "Effect",
+    "Context",
+    "Data",
+    "Option",
+    "Schema",
+    "SchemaTransformation",
+    "Match",
+  ],
+  allowClass: isEffectTaggedOrServiceClass,
 };
 
 /**
@@ -22,6 +53,7 @@ export const effectCoreLintPlugin: LintPlugin = {
   allowedEffectImports: [
     "Effect",
     "Context",
+    "Data",
     "Option",
     "Schema",
     "SchemaTransformation",
@@ -35,6 +67,53 @@ export const effectCoreLintPlugin: LintPlugin = {
     "Deferred",
     "Semaphore",
   ],
+  allowClass: isEffectTaggedOrServiceClass,
+};
+
+/**
+ * Effect Tagged-Class LoweringPlugin: lowers `Data.TaggedError("Tag")<{ ... }>`,
+ * `Schema.TaggedError`, and `Data.TaggedClass` declarations into pure Lean 4
+ * `structure` types with zero OOP inheritance.
+ */
+export const effectTaggedClassLoweringPlugin: LoweringPlugin = {
+  name: "effect-tagged-class",
+  lowerClass: (stmt, ctx) =>
+    Effect.gen(function* () {
+      if (!stmt.name || !stmt.heritageClauses) return undefined;
+      for (const clause of stmt.heritageClauses) {
+        for (const base of clause.types) {
+          const exprText = base.expression.getText(ctx.sourceFile);
+          const isTagged =
+            exprText.startsWith("Data.TaggedError(") ||
+            exprText.startsWith("Schema.TaggedError(") ||
+            exprText.startsWith("Data.TaggedClass(");
+          if (!isTagged) continue;
+
+          const fields: Array<{ readonly name: string; readonly leanType: string }> = [];
+          const fieldsTypeArg = base.typeArguments?.[0];
+          if (fieldsTypeArg && ts.isTypeLiteralNode(fieldsTypeArg)) {
+            for (const member of fieldsTypeArg.members) {
+              if (!ts.isPropertySignature(member) || !member.type) continue;
+              const fname = propertyNameText(member.name);
+              const ftype = yield* typeNodeToLean(member.type, ctx.sourceFile);
+              fields.push({ name: fname, leanType: ftype });
+            }
+          }
+
+          const structName = stmt.name.text;
+          const fieldLines =
+            fields.length > 0
+              ? fields.map((f) => `  ${leanIdent(f.name)} : ${f.leanType}`)
+              : [`  unit : Unit := ()`];
+          return [
+            `structure ${structName} where`,
+            ...fieldLines,
+            `  deriving Repr, DecidableEq`,
+          ].join("\n");
+        }
+      }
+      return undefined;
+    }),
 };
 
 /**

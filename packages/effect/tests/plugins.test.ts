@@ -8,6 +8,7 @@ import {
   lintSourceFile,
   type LintDiagnostic,
   withEffectCoreDialect,
+  withEffectDialect,
 } from "../src/index.js";
 
 function makeProgramFromCode(code: string): { sourceFile: ts.SourceFile; checker: ts.TypeChecker } {
@@ -99,5 +100,38 @@ describe("@tslean/effect pluggable Core lowering & lint plugins", () => {
       plugins: [effectLintPlugin],
     });
     expect(effectDiags).toEqual([]);
+  });
+
+  it("allows and lowers Data.TaggedError classes via @tslean/effect plugins while keeping vanilla dialect strict", () => {
+    const code = `
+      import { Data } from "effect";
+
+      export class InsufficientFunds extends Data.TaggedError("InsufficientFunds")<{
+        readonly requested: bigint;
+        readonly available: bigint;
+      }> {}
+    `;
+    const { sourceFile, checker } = makeProgramFromCode(code);
+
+    const vanillaDiags: Array<LintDiagnostic> = [];
+    lintSourceFile(sourceFile, checker, "/virtual/verified", vanillaDiags, { dialect: "vanilla" });
+    expect(vanillaDiags.some((d) => d.rule === "no-class")).toBe(true);
+
+    const effectDiags: Array<LintDiagnostic> = [];
+    lintSourceFile(sourceFile, checker, "/virtual/verified", effectDiags, {
+      dialect: "effect",
+      plugins: [effectLintPlugin],
+    });
+    expect(effectDiags).toEqual([]);
+
+    const lean = emitLeanModule(
+      sourceFile,
+      checker,
+      "Generated.Errors",
+      withEffectDialect(),
+    );
+    expect(lean).toContain("structure InsufficientFunds where");
+    expect(lean).toContain("requested : Int");
+    expect(lean).toContain("available : Int");
   });
 });

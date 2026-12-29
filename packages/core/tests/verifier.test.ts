@@ -3,7 +3,12 @@ import { Effect } from "effect";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { lintSourceFile, lintSourceFileEffect } from "../src/subset-linter.js";
-import { parseAxiomCheckOutput, scanLeanFileForForbiddenTokens } from "../src/proof-checker.js";
+import {
+  checkGeneratedBlockTamper,
+  computeTheoremCoverage,
+  parseAxiomCheckOutput,
+  scanLeanFileForForbiddenTokens,
+} from "../src/proof-checker.js";
 import { emitLeanModule, emitLeanModuleEffect } from "../src/ts2lean.js";
 
 function createVirtualProgram(code: string) {
@@ -269,8 +274,8 @@ describe("ts2lean emitter", () => {
 
   it("fails with typed UnsupportedSyntaxError and SubsetViolationError via Effect APIs", () => {
     const { verifiedDir, program, sf } = createVirtualProgram(`
-      export function bad(x: number): number {
-        return x >>> 2;
+      export function bad(x: number): boolean {
+        return x instanceof Object;
       }
     `);
 
@@ -379,5 +384,180 @@ describe("ts2lean emitter", () => {
         `'Bad.t' depends on axioms: [propext, sorryAx, cheat]\n`,
     );
     expect(badAxioms).toEqual([{ theoremName: "Bad.t", forbiddenAxioms: ["sorryAx", "cheat"] }]);
+  });
+
+  it("lowers object spread updates, tuples, destructuring, and Effect.forEach / Effect.all", () => {
+    const { program, sf } = createVirtualProgram(`
+      import { Effect } from "effect";
+
+      export interface Box {
+        readonly x: bigint;
+        readonly label: string;
+      }
+
+      export function bumpBox(b: Box): Box {
+        const { x } = b;
+        return { ...b, x: x + 1n };
+      }
+
+      export function swapPair(p: readonly [bigint, string]): readonly [string, bigint] {
+        const [n, s] = p;
+        return [s, n];
+      }
+
+      export function mapAndPair(
+        xs: ReadonlyArray<bigint>,
+        b: Effect.Effect<string, string>,
+      ): Effect.Effect<readonly [ReadonlyArray<bigint>, string], string> {
+        return Effect.all([Effect.forEach(xs, (n) => Effect.succeed(n + 1n)), b]);
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.ModernTs");
+    expect(out).toContain("{ b with x := (x + (1 : Int)) }");
+    expect(out).toContain("def swapPair (p : (Int × String)) : (String × Int) :=");
+    expect(out).toContain("let (n, s) := p");
+    expect(out).toContain("(s, n)");
+    expect(out).toContain("(xs.mapM (fun n => Except.ok ((n + (1 : Int)))))");
+    expect(out).toContain("pure (__t0, __t1)");
+  });
+
+  it("detects tampered generated blocks and computes theorem coverage", () => {
+    const proof = [
+      `import TsLean.Prelude`,
+      `/- BEGIN GENERATED: foo.ts -/`,
+      `namespace Generated.Foo`,
+      `def add (a b : Int) : Int := a + b`,
+      `end Generated.Foo`,
+      `/- END GENERATED: foo.ts -/`,
+      `theorem add_comm (a b : Int) : add a b = add b a := by omega`,
+    ].join("\n");
+
+    const ok = checkGeneratedBlockTamper(
+      "FooProofs.lean",
+      proof,
+      "foo.ts",
+      "namespace Generated.Foo\ndef add (a b : Int) : Int := a + b\nend Generated.Foo",
+    );
+    expect(ok).toBeUndefined();
+
+    const tampered = checkGeneratedBlockTamper(
+      "FooProofs.lean",
+      proof,
+      "foo.ts",
+      "namespace Generated.Foo\ndef add (a b : Int) : Int := a - b\nend Generated.Foo",
+    );
+    expect(tampered).toBeDefined();
+    expect(tampered?.reason).toContain("stale or hand-tampered");
+
+    const cov = computeTheoremCoverage(["add", "unusedHelper"], proof);
+    expect(cov.covered).toEqual(["add"]);
+    expect(cov.uncovered).toEqual(["unusedHelper"]);
+  });
+
+  it("lowers imperative Array.push, indexed for/while loops, break, i++, and Map into total Id.run do", () => {
+    const { program, sf } = createVirtualProgram(`
+      export function takePositive(xs: ReadonlyArray<bigint>): Array<bigint> {
+        const out: Array<bigint> = [];
+        for (let i = 0; i < xs.length; i++) {
+          if (xs[i] <= 0n) {
+            break;
+          }
+          out.push(xs[i]);
+        }
+        return out;
+      }
+
+      export function buildMap(xs: ReadonlyArray<string>): boolean {
+        const seen = new Map<string, boolean>();
+        for (const k of xs) {
+          seen.set(k, true);
+        }
+        return seen.has("ok");
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.Imperative");
+    expect(out).toContain("Id.run do");
+    expect(out).toContain("let mut out := []");
+    expect(out).toContain("in xs.zipIdx do");
+    expect(out).toContain("out := out ++ [__elem_xs_i]");
+    expect(out).toContain("break");
+    expect(out).toContain("let mut seen := []");
+    expect(out).toContain("seen := (k, true) :: seen.filter (fun p => p.1 != k)");
+    expect(out).toContain("(seen.any (fun p => p.1 == \"ok\"))");
+  });
+
+  it("lowers stateful ES6 classes into Lean structures and pure state-transition functions", () => {
+    const { program, sf } = createVirtualProgram(`
+      export class Counter {
+        count: bigint;
+        constructor(initial: bigint) {
+          this.count = initial;
+        }
+        get(): bigint {
+          return this.count;
+        }
+        add(delta: bigint): bigint {
+          this.count = this.count + delta;
+          return this.count;
+        }
+        reset(): void {
+          this.count = 0n;
+        }
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.Counter");
+    expect(out).toContain("structure Counter where");
+    expect(out).toContain("count : Int");
+    expect(out).toContain("def make (initial : Int) : Counter :=");
+    expect(out).toContain("def get (self : Counter) : Int :=");
+    expect(out).toContain("def add (self : Counter) (delta : Int) : (Int × Counter) :=");
+    expect(out).toContain("__self := { __self with count := (__self.count + delta) }");
+    expect(out).toContain("return (__self.count, __self)");
+    expect(out).toContain("def reset (self : Counter) : Counter :=");
+    expect(out).toContain("__self := { __self with count := (0 : Int) }");
+    expect(out).toContain("return __self");
+  });
+
+  it("lowers T | undefined, optional properties, optional chaining, BitVec32 bitwise ops, and @partial_fixpoint", () => {
+    const { program, sf } = createVirtualProgram(`
+      export type BitVec32 = bigint;
+
+      export interface Profile {
+        readonly name: string;
+        readonly nick?: string;
+      }
+
+      export function displayNick(p: Profile | undefined): string {
+        if (p === undefined) {
+          return "anon";
+        }
+        return p?.name ?? "anon";
+      }
+
+      export function maskXor(a: BitVec32, m: BitVec32): BitVec32 {
+        return (~(a & m)) ^ (a | m);
+      }
+
+      /** @partial_fixpoint */
+      export function searchUp(i: bigint): bigint | undefined {
+        if (i === 10n) {
+          return i;
+        }
+        return searchUp(i + 1n);
+      }
+    `);
+
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.Modern");
+    expect(out).toContain("nick : Option String");
+    expect(out).toContain("(p : Option Profile)");
+    expect(out).toContain("(p.isNone)");
+    expect(out).toContain("((p.map (fun __o => __o.name)).getD \"anon\")");
+    expect(out).toContain("def maskXor (a : BitVec 32) (m : BitVec 32) : BitVec 32 :=");
+    expect(out).toContain("(((~~~((a &&& m)))) ^^^ ((a ||| m)))");
+    expect(out).toContain("def searchUp (i : Int) : Option Int :=");
+    expect(out).toContain("partial_fixpoint");
   });
 });

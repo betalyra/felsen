@@ -15,6 +15,10 @@ export interface LoweringPlugin {
     ctx: EmitContext,
     helpers: LoweringPluginHelpers,
   ) => EmitEffect<string | undefined>;
+  readonly lowerClass?: (
+    stmt: ts.ClassDeclaration,
+    ctx: EmitContext,
+  ) => EmitEffect<string | undefined>;
 }
 
 export interface EmitOptions {
@@ -26,6 +30,8 @@ export interface EmitOptions {
   readonly preludeNamespace?: string;
   /** Optional allowlist of exported symbol names to emit (selective extraction). */
   readonly symbols?: ReadonlySet<string>;
+  /** Follow `export const f = internal.f` re-exports into their defining local TS files. */
+  readonly followReexports?: boolean;
   /** Optional dialect lowering plugins (e.g. Effect Core concurrency/STM/Stream lowering). */
   readonly plugins?: ReadonlyArray<LoweringPlugin>;
 }
