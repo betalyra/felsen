@@ -1,8 +1,21 @@
 {
   "name": "@felsen/effect",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "type": "module",
+  "license": "MIT",
   "description": "Effect-TS dialect preset and Lean 4 Effect Core formalization (Runtime, Fiber, Cause, Scope, Sync, Concurrency, STM, Schedule, Layer)",
+  "homepage": "https://github.com/betalyra/felsen#readme",
+  "bugs": {
+    "url": "https://github.com/betalyra/felsen/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/betalyra/felsen.git",
+    "directory": "packages/effect"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -13,7 +26,12 @@
   },
   "files": [
     "dist",
-    "lean"
+    "lean/FelsenEffect.lean",
+    "lean/FelsenEffect",
+    "lean/CoreOracle.lean",
+    "lean/lakefile.toml",
+    "lean/lean-toolchain",
+    "!**/.lake/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

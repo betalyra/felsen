@@ -1,8 +1,21 @@
 {
   "name": "@felsen/core",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "type": "module",
+  "license": "MIT",
   "description": "Deterministic verifiable-subset linter, TypeScript-to-Lean 4 emitter, proof integrity checker, and incremental Lake LSP watcher",
+  "homepage": "https://github.com/betalyra/felsen#readme",
+  "bugs": {
+    "url": "https://github.com/betalyra/felsen/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/betalyra/felsen.git",
+    "directory": "packages/core"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -13,7 +26,17 @@
   },
   "files": [
     "dist",
-    "lean"
+    "lean/Felsen.lean",
+    "lean/Felsen",
+    "lean/TsOracle.lean",
+    "lean/lakefile.toml",
+    "lean/lean-toolchain",
+    "lean-float/FelsenFloat.lean",
+    "lean-float/FelsenFloat",
+    "lean-float/FloatOracle.lean",
+    "lean-float/lakefile.toml",
+    "lean-float/lean-toolchain",
+    "!**/.lake/**"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

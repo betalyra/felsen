@@ -1,8 +1,21 @@
 {
   "name": "@felsen/cli",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "type": "module",
+  "license": "MIT",
   "description": "Felsen CLI — formal verification for TypeScript and Effect-TS via Lean 4",
+  "homepage": "https://github.com/betalyra/felsen#readme",
+  "bugs": {
+    "url": "https://github.com/betalyra/felsen/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/betalyra/felsen.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/cli.js",
   "bin": {
     "felsen": "./dist/cli.js"
