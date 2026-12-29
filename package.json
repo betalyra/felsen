@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.4.1",
   "scripts": {
     "build": "pnpm --filter @felsen/core build && pnpm --filter @felsen/effect build && pnpm --filter @felsen/vite build && pnpm --filter @felsen/cli build",
     "lint:effect": "effect-tsgo tsc -p packages/core/tsconfig.json --noEmit && effect-tsgo tsc -p packages/effect/tsconfig.json --noEmit && effect-tsgo tsc -p packages/vite/tsconfig.json --noEmit && effect-tsgo tsc -p packages/cli/tsconfig.json --noEmit && effect-tsgo tsc -p examples/payments/tsconfig.json --noEmit && effect-tsgo tsc -p examples/vanilla-ts/tsconfig.json --noEmit",
