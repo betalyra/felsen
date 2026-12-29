@@ -2,58 +2,110 @@
 
 > **Pre-alpha / Highly Experimental:** Felsen is an early research prototype. APIs, lowering semantics, and Lean encodings will change without notice. **Do not use in production.**
 
-Formal verification for plain, annotation-free TypeScript and [Effect-TS](https://effect.website) via [Lean 4](https://lean-lang.org) (`v4.37.0`). TypeScript modules live alongside collocated `*Proofs.lean` files; Felsen transpiles the TS code into Lean 4 and verifies proofs directly in the Lean kernel (0 `sorry`, 0 `admit`, 0 custom axioms, tamper-checked).
+Formal verification for plain, annotation-free TypeScript and [Effect-TS](https://effect.website) via [Lean 4](https://lean-lang.org) (`v4.37.0`). Write normal TypeScript in `src/verified/`, keep Lean 4 proofs side-by-side in `*Proofs.lean`, and let Felsen transpile, tamper-check, and verify theorems directly in the Lean kernel (0 `sorry`, 0 `admit`, 0 custom axioms).
 
-## Packages
-
-| Package | Description | Lean Library |
-|---|---|---|
-| `@felsen/core` | Transpiler, subset linter, aliasing/SCC/termination passes, counterexample shrinker | `Felsen` (0 external deps) · `FelsenFloat` (opt-in `--feature float` via `FloatLib`) |
-| `@felsen/effect` | Effect-TS dialect plugins, source-extracted `effect@4.2.2` modules, concurrency/STM/Stream models | `FelsenEffect` |
-| `@felsen/cli` | `felsen` CLI (`init`, `lint`, `emit`, `scaffold`, `watch`, `oracle`, `check-proofs`) | — |
-| `@felsen/vite` | Vite plugin for live Lean proof checking and HMR error overlays | — |
-
-## TypeScript Support & Limits
-
-| Category | Supported | Limits / Forbidden |
-|---|---|---|
-| **Numbers** | `bigint` (`Int`), `BitVec 8/32/64` + bitwise ops (`bv_decide`), opt-in `number` via `--feature float` (IEEE-754 `Binary64` via `FloatLib` + `float_decide`/`roundoff`) | `number` is forbidden by default unless `--feature float` is enabled |
-| **Types & Data** | Primitives, `readonly` interfaces/structs, discriminated unions (`_tag`), tuples, `T \| undefined` / `?.` / `??`, `Brand.Branded`, ES6 `class` → `structure` | `any`, `unknown`, `null`, type assertions (`as`, `!`), OOP inheritance/prototypes |
-| **Collections & Strings** | `ReadonlyArray` (`map`, `filter`, `reduce`, `find`, `flatMap`, `every`, `some`, `includes`, `concat`, `reverse`, `slice`), `Map`/`Set` (`Std.ExtHashMap`/`ExtHashSet`), `String` (`startsWith`, `endsWith`, `trim`, `toLowerCase`, `toUpperCase`, `split`, `includes`, template literals) | Mutable collection aliasing (`const b = a; b.push(1)`) and closures capturing mutated locals are rejected |
-| **Control Flow** | `if`/`else`, ternary, `switch` (ADTs, strings, ints), recursion (auto-inferred termination or `partial_fixpoint`), mutual recursion (`mutual ... end`), bounded `for`/`while` lowering (`Id.run do`) | `throw`/`try`/`catch`, `async`/`await`, `for`/`while` and `let` mutation are blocked by default in the strict subset linter |
-| **Proofs** | Collocated `*Proofs.lean` files with `BEGIN/END GENERATED` tamper protection; no JSDoc annotations in TS | Proofs are written in Lean 4; JS runtime semantics outside the subset are not modeled |
-
-## Effect-TS Support (`effect@4.2.2`)
-
-| Area | Status | Details |
-|---|---|---|
-| **Pure modules (source-extracted)** | Extracted from `effect/src/` | 19 modules with law proofs: `Array`, `BigInt`, `Boolean`, `ByteSize`, `Cause`, `Combiner`, `Duration`, `Equivalence`, `Exit`, `Filter`, `Function`, `Number`, `Option`, `Order`, `Ordering`, `Predicate`, `Reducer`, `Result`, `String` |
-| **Errors & Services** | Supported | `Effect.gen` / `Effect.fn`, `Effect.succeed`/`fail`/`map`/`flatMap`/`catchTag`, `Match`, `Data.TaggedError`, `Context.Service`, `Schema` boundary contracts |
-| **Concurrency & Resources** | Modeled in `FelsenEffect` | Abstract models + differential conformance tests against real `effect@4.2.2` for `Scope`, `Fiber`, `Ref`, `Deferred`, `Queue`, `Semaphore`, `STM`, `Stream`, `Schedule`, `Layer` DAG, `Cache`, `FiberRef` |
-| **Not Supported** | Out of scope | Arbitrary I/O, timers/wall-clock semantics, FFI/DOM/Node APIs, full Fiber runtime scheduling fidelity |
-
-## Examples
-
-- `examples/vanilla-ts` — Pure TypeScript (`bigint`, `BitVec` + `bv_decide`, `ExtHashMap`, CRDT, mutual recursion, IEEE-754 bit-level predicates)
-- `examples/float-math` — Opt-in `--feature float` (`felsen.config.json`, `0.1 + 0.2 ≠ 0.3`, `2^53 + 1 = 2^53`, symbolic `roundoff` error bounds, agent tool-approval guard, 2,320-case V8 ↔ `FloatLib` conformance test)
-- `examples/payments` — Effect-TS payment & ledger invariants with Vite integration and native Lean differential oracle
-- `examples/effect-uai` — Verified message-history invariants for an Effect AI agent
-- `examples/effect-distributed` — Verified Effect Workflow / Cluster state invariants
+---
 
 ## Quick Start
 
-Requires Node.js, `pnpm`, and Lean 4 via `elan` (`leanprover/lean4:v4.37.0`).
+**Prerequisites:** Node.js ≥ 22, `pnpm`, and Lean 4 via [`elan`](https://github.com/leanprover/elan) (`leanprover/lean4:v4.37.0`).
+
+```bash
+# 1. Install
+pnpm add -D @felsen/cli@alpha @felsen/core@alpha
+# Optional, for Effect-TS projects:
+pnpm add -D @felsen/effect@alpha
+
+# 2. Initialize felsen.config.json, lean-toolchain, lakefile.toml, and src/verified/
+pnpm felsen init --dialect vanilla                     # 0 external Lean deps
+pnpm felsen init --dialect vanilla --feature float     # + IEEE-754 Binary64 (FloatLib)
+pnpm felsen init --dialect vanilla --feature imperative # + bounded loops & local let
+pnpm felsen init --dialect effect                      # Effect-TS dialect
+```
+
+### Daily Workflow
+
+```bash
+# 1. Write plain TypeScript in src/verified/pricing.ts
+# 2. Scaffold collocated src/verified/PricingProofs.lean
+pnpm felsen scaffold --file src/verified/pricing.ts
+
+# 3. Transpile TS -> Lean & verify proofs
+pnpm felsen emit
+lake build
+pnpm felsen check-proofs --verify-axioms true --check-tamper true
+
+# Or run live incremental verification on save:
+pnpm felsen watch
+```
+
+### Using Felsen with an AI Coding Agent
+
+Drop this snippet into your `AGENTS.md` / rules file so your coding agent can write and verify proofs automatically:
+
+```markdown
+## Formal Verification (Felsen)
+- Put verifiable business logic in `src/verified/*.ts` using plain TypeScript (no JSDoc proof annotations).
+- Collocate proofs in `src/verified/<Name>Proofs.lean` between `/- BEGIN GENERATED: <file>.ts -/` and `/- END GENERATED: <file>.ts -/`. Never hand-edit generated blocks.
+- After editing TS or `.lean` files, run:
+  `pnpm felsen lint && pnpm felsen emit && lake build && pnpm felsen check-proofs --verify-axioms true --check-tamper true`
+- Proofs must compile with 0 warnings, 0 `sorry`, 0 `admit`, and 0 custom axioms.
+```
+
+---
+
+## Packages
+
+| Package | Purpose | Lean Library |
+|---|---|---|
+| `@felsen/core` | Transpiler, subset linter, aliasing/SCC/termination passes, counterexample shrinker | `Felsen` (0 deps) · `FelsenFloat` (opt-in `FloatLib`) |
+| `@felsen/effect` | Effect-TS dialect plugins, 19 source-extracted `effect@4.2.2` modules, concurrency/STM/Stream models | `FelsenEffect` |
+| `@felsen/cli` | `felsen` CLI (`init`, `lint`, `emit`, `scaffold`, `watch`, `oracle`, `check-proofs`) | — |
+| `@felsen/vite` | Vite plugin for live Lean proof checking and HMR error overlays | — |
+
+---
+
+## Vanilla TypeScript Support
+
+| Area | Status | Supported Today | Missing / Forbidden |
+|---|---|---|---|
+| **Integers & Bitvectors** | ✅ Supported | `bigint` (`Int`), `BitVec 8/32/64`, bitwise ops (`& \| ^ << >>> ~`) + `bv_decide` | — |
+| **IEEE-754 `number`** | 🟡 Opt-in | `--feature float`: 53-bit `Binary64` via `FloatLib` (`+ - * /`, `Math.abs/sqrt/min/max`, `Number.isNaN/isFinite`, `float_decide`, symbolic `roundoff` bounds) | Forbidden by default; `Math.floor/ceil/round/pow/log/exp` not yet lowered |
+| **Types & Unions** | ✅ Supported | `readonly` structs/interfaces, `_tag` unions, tuples, `T \| undefined`, `?.`, `??`, `Brand.Branded`, flat ES6 `class` → `structure` | `any`, `unknown`, `null`, `as` / `!` casts, OOP inheritance/prototypes |
+| **Arrays, Maps, Sets** | ✅ Supported | `map`, `filter`, `reduce`, `find`, `flatMap`, `every`, `some`, `includes`, `concat`, `reverse`, `slice`, `Map`/`Set`/`Record` (`Std.ExtHashMap`/`ExtHashSet` + `grind`, `.has/.get/.size/.delete`) | `Array.sort`/`groupBy`, `Map.keys/values/entries`, `Object.keys/entries` |
+| **Strings** | 🟡 Partial | `startsWith`, `endsWith`, `trim`, `toLowerCase`, `toUpperCase`, `split`, `includes`, `replace`/`replaceAll`, `+`, template literals | `slice`/`substring`, `indexOf`, `RegExp` |
+| **Control Flow & Recursion** | ✅ Supported | `if`/`else`, ternary, `switch` (ADTs, strings, ints), annotation-free recursion (`termination_by` + `partial_fixpoint`), mutual recursion (`mutual ... end`), Tarjan SCC | `throw`/`try`/`catch`, `async`/`await` |
+| **Imperative Loops & `let`** | 🟡 Opt-in | `--feature imperative`: bounded `for`/`for...of`/`while` + local `let` lowered to `Id.run do` with aliasing soundness checks | Blocked by default; `var`, `delete`, `do...while`, `for...in`, mutable collection aliasing, closures capturing mutated locals |
+| **Other Builtins** | ❌ Not yet | — | `Uint8Array`/`DataView`, `Date`, polymorphic `BEq`/`Ord` typeclasses |
+
+---
+
+## Effect-TS Support (`effect@4.2.2`)
+
+| Area | How It's Verified | Supported Today | Missing / Why Modeled |
+|---|---|---|---|
+| **Pure Stdlib Modules (19)** | ✅ **Source-extracted** from `effect/src/*.ts` | `Array`, `BigInt`, `Boolean`, `ByteSize`, `Cause`, `Combiner`, `Duration`, `Equivalence`, `Exit`, `Filter`, `Function`, `Number`, `Option`, `Order`, `Ordering`, `Predicate`, `Reducer`, `Result`, `String` (with `dual()` overload inference & 18 law proof suites) | `Chunk`, `HashMap`, `HashSet`, `Struct`, `Tuple`, `BigDecimal`, pure `Schedule` decision logic |
+| **Effect & Typed Errors** | ✅ **Supported** | `Effect.gen` / `Effect.fn`, `succeed`/`fail`/`map`/`flatMap`/`catchTag`, `Match`, `Data.TaggedError`, `Context.Service`, source-extracted `Cause` + `Exit` | `zip`, `race`, `retry`, `timeout` lowering |
+| **Effect `Schema`** | 🟡 **Partial** | `Schema.transform`/`transformOrFail`/`decodeTo` codecs, `Schema.check` (`makeFilter`, `isGreaterThan`/`LessThan`, `isNonEmpty`, `isMinLength`/`MaxLength`) → Lean `Prop` preconditions | Full dependent subtype generation (`{ x : Int // ... }`) & nested schema ASTs |
+| **Concurrency, STM, Stream, Layer** | 🔷 **Hand-modeled in Lean** | `Scope`, `Fiber`, `Ref`, `Deferred`, `Queue`, `Semaphore`, `STM`, `Stream`, `Schedule`, `Layer` DAG, `Cache`, `FiberRef` — validated via differential conformance tests against real `effect@4.2.2` | Modeled because Effect's runtime fiber scheduler, mutable refs, and async queues cannot be transpiled directly from JS source; `PubSub` / `SynchronizedRef` missing |
+| **Runtime I/O & FFI** | ❌ **Not supported** | — | Arbitrary I/O, wall-clock timers, DOM/Node APIs, full fiber scheduling fidelity |
+
+---
+
+## Examples & Contributing
+
+- `examples/vanilla-ts` — Pure TS (`bigint`, `BitVec` + `bv_decide`, `ExtHashMap`, CRDT, mutual recursion, `--feature imperative` loops)
+- `examples/float-math` — `--feature float` (`0.1 + 0.2 ≠ 0.3`, `2^53 + 1 = 2^53`, symbolic `roundoff` bounds, agent guard, 2,320-case V8 ↔ `FloatLib` conformance test)
+- `examples/payments` — Effect-TS payment & ledger invariants with Vite plugin and native Lean oracle
+- `examples/effect-uai` — Verified message-history invariants for an Effect AI agent
+- `examples/effect-distributed` — Verified Effect Workflow / Cluster state invariants
 
 ```bash
 pnpm install
-pnpm verify                          # Build all @felsen/* packages, lint, run tests, verify all Lean proofs
-node scripts/verify-lean.mjs --float # Also verify opt-in FloatLib proofs (requires FloatLib cache)
+pnpm verify                          # Build all packages, lint, run tests, verify all Lean proofs
+node scripts/verify-lean.mjs --float # Also verify opt-in FloatLib proofs
 ```
 
-Initialize a new project with `felsen.config.json`, `lean-toolchain`, and `lakefile.toml`:
+## License
 
-```bash
-felsen init --dialect vanilla                    # Lightweight (0 external Lean deps)
-felsen init --dialect vanilla --feature float    # With IEEE-754 Binary64 (FloatLib)
-felsen init --dialect effect                     # With Effect-TS support
-```
+[MIT](./LICENSE)
