@@ -4,6 +4,7 @@ import process from "node:process";
 import { Effect } from "effect";
 import ts from "typescript";
 import { type DialectId, resolveDialectEmitOptions } from "./dialect.js";
+import { type FeatureId } from "./features.js";
 import { LakeLspClient } from "./lsp-client.js";
 import { parseTsConfigEffect } from "./program.js";
 import { lintSourceFileEffect } from "./subset-linter.js";
@@ -17,6 +18,7 @@ export interface WatchOptions {
   readonly tsconfig: string;
   readonly lakeDir: string;
   readonly dialect?: DialectId;
+  readonly features?: ReadonlyArray<FeatureId>;
 }
 
 /**
@@ -65,10 +67,14 @@ export async function startWatchMode(opts: WatchOptions): Promise<void> {
       const checker = program.getTypeChecker();
       const emitOptions = resolveDialectEmitOptions(opts.dialect ?? "effect", {
         modulePrefix: opts.modulePrefix,
+        ...(opts.features ? { features: opts.features } : {}),
       });
       const emitOutcome = Effect.runSync(
         Effect.gen(function* () {
-          yield* lintSourceFileEffect(sf, checker, verifiedDir);
+          yield* lintSourceFileEffect(sf, checker, verifiedDir, {
+            ...(opts.dialect ? { dialect: opts.dialect } : {}),
+            ...(opts.features ? { features: opts.features } : {}),
+          });
           return yield* emitSingleSourceFileEffect(sf, checker, outDir, emitOptions);
         }).pipe(
           Effect.match({

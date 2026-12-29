@@ -39,7 +39,7 @@ def itemCallId (item : HistoryItem) : String :=
     ""
 
 def findUnansweredCalls (history : List HistoryItem) : List HistoryItem :=
-  let answered := ((history.filter isToolCallOutput).map itemCallId)
+  let answered := (Std.ExtHashSet.ofList ((history.filter isToolCallOutput).map itemCallId))
   ((history.filter isToolCall).filter (fun c => (!(answered.contains (itemCallId c)))))
 
 def isReconciled (history : List HistoryItem) : Bool :=
@@ -86,7 +86,7 @@ theorem unanswered_has_no_matching_output (history : List HistoryItem) (c : Hist
     List.mem_map.mpr ⟨o, List.mem_filter.mpr ⟨ho, hto⟩, heq⟩
   have hcont : ((history.filter isToolCallOutput).map itemCallId).contains (itemCallId c) = true :=
     List.contains_iff_exists_mem_beq.mpr ⟨itemCallId c, hmemMap, beq_self_eq_true _⟩
-  rw [hcont] at hno
+  rw [Std.ExtHashSet.contains_ofList, hcont] at hno
   exact Bool.false_ne_true hno
 
 /-- Idempotence Law: if `history` is already reconciled, `cancelAllPending` emits nothing
@@ -130,7 +130,7 @@ theorem reconcileHistory_always_reconciles (history : List HistoryItem) (reason 
       have hcUnans : c ∈ findUnansweredCalls history := by
         unfold findUnansweredCalls
         rw [List.mem_filter, List.mem_filter]
-        exact ⟨⟨hInHist, htc⟩, by rw [hFalse]; rfl⟩
+        exact ⟨⟨hInHist, htc⟩, by rw [Std.ExtHashSet.contains_ofList, hFalse]; rfl⟩
       let cancelOut : HistoryItem := HistoryItem.ToolCallOutput (itemCallId c) reason
       have hOutInCancel : cancelOut ∈ cancelAllPending history reason := by
         unfold cancelAllPending

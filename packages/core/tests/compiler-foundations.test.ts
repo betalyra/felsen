@@ -2,6 +2,8 @@ import path from "node:path";
 import { Effect } from "effect";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { formatLakeRequiresToml } from "../src/features.js";
+import { lintSourceFile } from "../src/subset-linter.js";
 import { emitLeanModule, emitLeanModuleEffect } from "../src/ts2lean.js";
 
 function createVirtualProgram(sourceText: string): {
@@ -142,5 +144,38 @@ describe("compiler foundations: aliasing soundness, Tarjan SCC ordering & transi
     expect(idxCause).toBeGreaterThan(idxReason);
     expect(idxGuard).toBeGreaterThan(idxCause);
     expect(idxHasFails).toBeGreaterThan(idxGuard);
+  });
+
+  it("gates JS number & FloatLib emission behind opt-in features: ['float']", () => {
+    const { program, sf } = createVirtualProgram(`
+export function addScaled(a: number, b: number): number {
+  return a + b * 0.5;
+}
+`);
+    const checker = program.getTypeChecker();
+
+    // Default (no features): JS `number` is rejected by the linter
+    const defaultDiags: Array<{ rule: string }> = [];
+    lintSourceFile(sf, checker, "/virtual", defaultDiags, { dialect: "vanilla" });
+    expect(defaultDiags.some((d) => d.rule === "no-number-type")).toBe(true);
+
+    // With `features: ["float"]`: linter allows `number` & literals, emitter imports FloatLib
+    const floatDiags: Array<{ rule: string }> = [];
+    lintSourceFile(sf, checker, "/virtual", floatDiags, {
+      dialect: "vanilla",
+      features: ["float"],
+    });
+    expect(floatDiags).toHaveLength(0);
+
+    const out = emitLeanModule(sf, checker, "Generated.FloatMath", {
+      preludeModule: "TsLean.Prelude",
+      preludeNamespace: "TsLean",
+      features: ["float"],
+    });
+    expect(out).toContain("import TsLeanFloat.Prelude");
+    expect(out).toContain(
+      "def addScaled (a : FloatLib.Floats.Binary64) (b : FloatLib.Floats.Binary64) : FloatLib.Floats.Binary64 :=",
+    );
+    expect(formatLakeRequiresToml(["float"])).toContain('name = "floatlib"');
   });
 });

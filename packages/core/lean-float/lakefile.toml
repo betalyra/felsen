@@ -1,0 +1,15 @@
+name = "TsLeanFloat"
+version = "0.1.0"
+defaultTargets = ["TsLeanFloat"]
+
+[[require]]
+name = "TsLean"
+path = "../lean"
+
+[[require]]
+name = "floatlib"
+git = "https://github.com/lean-dojo/FloatLib.git"
+rev = "main"
+
+[[lean_lib]]
+name = "TsLeanFloat"

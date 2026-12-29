@@ -3,6 +3,7 @@ import path from "node:path";
 import { Effect, Option } from "effect";
 import ts from "typescript";
 import { FileSystemError, type UnsupportedSyntaxError } from "../errors.js";
+import { resolveFeaturePlugins } from "../features.js";
 import { getEffectFnGenerator, isEffectFnCall } from "../subset-linter.js";
 import { emitClassDecl } from "./class-lowering.js";
 import {
@@ -197,8 +198,12 @@ export const emitLeanModuleEffect = Effect.fn("ts2lean.emitModule")(function* (
     .filter((m) => m.length > 0);
   const modulePrefix = options.modulePrefix ?? "Generated";
   const relImports = options.symbols ? [] : collectRelativeImports(sourceFile, modulePrefix);
+  const effectivePlugins = [
+    ...resolveFeaturePlugins(options.features).loweringPlugins,
+    ...(options.plugins ?? []),
+  ];
   const pluginImports = Array.from(
-    new Set(options.plugins?.flatMap((p) => p.extraImports ?? []) ?? []),
+    new Set(effectivePlugins.flatMap((p) => p.extraImports ?? [])),
   );
   const bodyBlock = yield* buildLeanNamespaceBlockEffect(sourceFile, checker, moduleName, options);
   return renderLeanModule({
@@ -264,6 +269,11 @@ const buildLeanNamespaceBlockEffect = Effect.fn("ts2lean.buildNamespaceBlock")(f
     }),
   );
 
+  const effectivePlugins = [
+    ...resolveFeaturePlugins(options.features).loweringPlugins,
+    ...(options.plugins ?? []),
+  ];
+
   const baseCtx: EmitContext = {
     sourceFile,
     checker,
@@ -274,7 +284,7 @@ const buildLeanNamespaceBlockEffect = Effect.fn("ts2lean.buildNamespaceBlock")(f
     fieldRewrites: new Map(),
     inGenerator: false,
     effectMode: "pure",
-    ...(options.plugins ? { plugins: options.plugins } : {}),
+    ...(effectivePlugins.length > 0 ? { plugins: effectivePlugins } : {}),
   };
 
   const decls: Array<LeanDecl> = [];

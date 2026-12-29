@@ -1,6 +1,7 @@
 import { type Effect } from "effect";
 import ts from "typescript";
 import { UnsupportedSyntaxError } from "../errors.js";
+import type { FeatureId } from "../features.js";
 
 export interface LoweringPluginHelpers {
   readonly emitExpr: (expr: ts.Expression, ctx: EmitContext) => EmitEffect<string>;
@@ -10,6 +11,8 @@ export interface LoweringPluginHelpers {
 export interface LoweringPlugin {
   readonly name: string;
   readonly extraImports?: ReadonlyArray<string>;
+  /** Override the Lean type emitted for TS `number` (defaults to `"Int"` when unset). */
+  readonly numberType?: string;
   readonly lowerCall?: (
     expr: ts.CallExpression,
     ctx: EmitContext,
@@ -32,6 +35,8 @@ export interface EmitOptions {
   readonly symbols?: ReadonlySet<string>;
   /** Follow `export const f = internal.f` re-exports into their defining local TS files. */
   readonly followReexports?: boolean;
+  /** Opt-in toolchain features (e.g. `["float"]` for FloatLib-backed `number` verification). */
+  readonly features?: ReadonlyArray<FeatureId>;
   /** Optional dialect lowering plugins (e.g. Effect Core concurrency/STM/Stream lowering). */
   readonly plugins?: ReadonlyArray<LoweringPlugin>;
 }

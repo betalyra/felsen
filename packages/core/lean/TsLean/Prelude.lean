@@ -1,3 +1,5 @@
+import Std.Data.ExtHashMap
+import Std.Data.ExtHashSet
 import TsLean.BigInt
 import TsLean.Array
 import TsLean.Record

@@ -12,12 +12,16 @@ import {
   emitLeanModuleEffect,
   emitLeanNamespaceBlockEffect,
   emitOracleForSourceFileEffect,
+  type FeatureId,
   FileSystemError,
+  formatLakeRequiresToml,
   getDialectPreset,
+  isFeatureId,
   lintVerifiedProgramEffect,
   loadTsProgramEffect,
   type ProofViolation,
   resolveDialectEmitOptions,
+  resolveFeaturePlugins,
   startWatchMode,
   toPascalCase,
   writeFileIfChangedEffect,
@@ -34,6 +38,7 @@ type CliDialect = DialectId | "effect-core";
 interface CliArgs {
   readonly command: "lint" | "emit" | "oracle" | "scaffold" | "check-proofs" | "watch";
   readonly dialect: CliDialect;
+  readonly features: ReadonlyArray<FeatureId>;
   readonly verifiedDir: string;
   readonly outDir?: string;
   readonly lakeDir: string;
@@ -54,7 +59,7 @@ interface CliArgs {
 }
 
 const USAGE =
-  "Usage: tslean <lint|emit|oracle|scaffold|check-proofs|watch> [--dialect vanilla|effect|effect-core] [--verified-dir src/verified] [--out-dir .tslean/Generated] [--file path.ts --symbols a,b --out out.lean --module Mod.Name] [--fn name --import Mod --namespace Ns]";
+  "Usage: tslean <lint|emit|oracle|scaffold|check-proofs|watch> [--dialect vanilla|effect|effect-core] [--feature float] [--verified-dir src/verified] [--out-dir .tslean/Generated] [--file path.ts --symbols a,b --out out.lean --module Mod.Name] [--fn name --import Mod --namespace Ns]";
 
 function detectDefaultDialect(cwd: string, argv: ReadonlyArray<string>): DialectId {
   const invokedBin = path.basename(argv[1] ?? "");
@@ -102,6 +107,24 @@ const parseFlagsEffect = (
         );
       }
       return parseFlagsEffect(tail, { ...acc, dialect: value });
+    case "--feature": {
+      const requested = value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const invalid = requested.filter((f) => !isFeatureId(f));
+      if (invalid.length > 0 || requested.length === 0) {
+        return Effect.fail(
+          new CliUsageError({
+            message: `Invalid --feature "${value}" (supported features: float)\n${USAGE}`,
+          }),
+        );
+      }
+      return parseFlagsEffect(tail, {
+        ...acc,
+        features: Array.from(new Set([...acc.features, ...(requested as ReadonlyArray<FeatureId>)])),
+      });
+    }
     case "--verified-dir":
       return parseFlagsEffect(tail, { ...acc, verifiedDir: value });
     case "--out-dir":
@@ -163,6 +186,7 @@ const parseArgsEffect = Effect.fn("tslean.parseArgs")(function* (
   return yield* parseFlagsEffect(argv.slice(3), {
     command,
     dialect: detectDefaultDialect(cwd, argv),
+    features: [],
     verifiedDir: "src/verified",
     lakeDir: ".",
     verifyAxioms: false,
@@ -198,6 +222,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
       const checker = program.getTypeChecker();
       const emitOpts = resolveDialectEmitOptions(baseDialect, {
         modulePrefix: args.modulePrefix,
+        ...(args.features.length > 0 ? { features: args.features } : {}),
         ...(isEffectCore ? { plugins: [effectCoreLoweringPlugin] } : {}),
       });
 
@@ -276,6 +301,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
         tsconfig: args.tsconfig,
         lakeDir: args.lakeDir,
         dialect: baseDialect,
+        ...(args.features.length > 0 ? { features: args.features } : {}),
       });
     });
     return;
@@ -302,8 +328,12 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
     }
 
     const preludeModule = args.prelude ?? preset.preludeModule;
+    const featureImports = resolveFeaturePlugins(args.features).loweringPlugins.flatMap(
+      (p) => p.extraImports ?? [],
+    );
     const scaffoldContent = [
       `import ${preludeModule}`,
+      ...featureImports.map((imp) => `import ${imp}`),
       ``,
       `/- BEGIN GENERATED: ${baseName} -/`,
       `/- END GENERATED: ${baseName} -/`,
@@ -321,6 +351,11 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
     yield* writeFileIfChangedEffect(proofPath, scaffoldContent);
     yield* Effect.sync(() => {
       process.stdout.write(`Scaffolded ${path.relative(cwd, proofPath)}\n`);
+      if (args.features.length > 0) {
+        process.stdout.write(
+          `\nAdd to your lakefile.toml for enabled feature(s) (${args.features.join(", ")}):\n\n${formatLakeRequiresToml(args.features)}\n`,
+        );
+      }
     });
     return;
   }
@@ -390,6 +425,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
       ...(args.symbols ? { symbols: args.symbols } : {}),
       ...(args.prelude ? { preludeModule: args.prelude } : {}),
       ...(args.followReexports ? { followReexports: true } : {}),
+      ...(args.features.length > 0 ? { features: args.features } : {}),
       ...(isEffectCore ? { plugins: [effectCoreLoweringPlugin] } : {}),
     });
     const content = yield* emitLeanModuleEffect(
@@ -415,6 +451,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
   const program = yield* loadTsProgramEffect(cwd, args.tsconfig);
   yield* lintVerifiedProgramEffect(program, verifiedDir, {
     dialect: baseDialect,
+    ...(args.features.length > 0 ? { features: args.features } : {}),
     ...(isEffectCore ? { plugins: [effectCoreLintPlugin] } : {}),
   });
 
@@ -429,6 +466,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
     modulePrefix: args.modulePrefix,
     ...(args.prelude ? { preludeModule: args.prelude } : {}),
     ...(args.symbols ? { symbols: args.symbols } : {}),
+    ...(args.features.length > 0 ? { features: args.features } : {}),
     ...(isEffectCore ? { plugins: [effectCoreLoweringPlugin] } : {}),
   });
   const emitted = yield* emitLeanForProgramEffect(program, verifiedDir, outDir, emitOptions);

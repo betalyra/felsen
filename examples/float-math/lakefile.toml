@@ -1,0 +1,13 @@
+name = "FloatMathExample"
+version = "0.1.0"
+packagesDir = "../../packages/core/lean-float/.lake/packages"
+defaultTargets = ["Proofs"]
+
+[[require]]
+name = "TsLeanFloat"
+path = "../../packages/core/lean-float"
+
+[[lean_lib]]
+name = "Proofs"
+srcDir = "src/verified"
+roots = ["RoundingProofs"]

@@ -44,7 +44,6 @@ export function isOdd(n: bigint): boolean {
   return isEven(n - 1n);
 }
 
-/** @partial_fixpoint */
 export function seekTarget(current: bigint, target: bigint): bigint {
   if (current === target) {
     return current;

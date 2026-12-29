@@ -1,0 +1,23 @@
+{
+  "name": "@examples/float-math",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint:verified": "tslean lint --dialect vanilla --feature float",
+    "ts2lean": "tslean emit --dialect vanilla --feature float",
+    "watch": "tslean watch --dialect vanilla --feature float",
+    "dev": "tslean watch --dialect vanilla --feature float",
+    "check:proofs": "tslean check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
+    "typecheck": "tsc --noEmit",
+    "lean:build": "lake build",
+    "test": "vitest run",
+    "verify": "pnpm lint:verified && pnpm typecheck && pnpm ts2lean && pnpm lean:build && pnpm check:proofs && pnpm test"
+  },
+  "devDependencies": {
+    "@tslean/cli": "workspace:*",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

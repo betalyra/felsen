@@ -286,9 +286,21 @@ function extractServiceNames(
   return typeNodeToLean(rNode, sourceFile).pipe(Effect.map((s) => [s]));
 }
 
+export interface TypeLoweringOptions {
+  readonly numberType?: string;
+}
+
+export function resolveTypeLoweringOptions(
+  plugins?: ReadonlyArray<{ readonly numberType?: string }>,
+): TypeLoweringOptions | undefined {
+  const numberType = plugins?.find((p) => p.numberType !== undefined)?.numberType;
+  return numberType !== undefined ? { numberType } : undefined;
+}
+
 export function parseReturnType(
   typeNode: ts.TypeNode | undefined,
   sourceFile: ts.SourceFile,
+  options?: TypeLoweringOptions,
 ): EmitEffect<ParsedEffectType> {
   return Effect.gen(function* () {
     if (!typeNode) {
@@ -307,8 +319,8 @@ export function parseReturnType(
         const eNode = args[1];
         const rNode = args[2];
 
-        const aLean = aNode ? yield* typeNodeToLean(aNode, sourceFile) : "Unit";
-        const eLean = eNode ? yield* typeNodeToLean(eNode, sourceFile) : "Empty";
+        const aLean = aNode ? yield* typeNodeToLean(aNode, sourceFile, options) : "Unit";
+        const eLean = eNode ? yield* typeNodeToLean(eNode, sourceFile, options) : "Empty";
         const hasR = rNode !== undefined && rNode.kind !== ts.SyntaxKind.NeverKeyword;
 
         const valueTypeName =
@@ -342,19 +354,24 @@ export function parseReturnType(
       : undefined;
     return {
       mode: "pure" as const,
-      leanReturnType: yield* typeNodeToLean(typeNode, sourceFile),
+      leanReturnType: yield* typeNodeToLean(typeNode, sourceFile, options),
       serviceProjections: new Map(),
       ...(valueTypeName !== undefined ? { valueTypeName } : {}),
     };
   });
 }
 
-export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): EmitEffect<string> {
+export function typeNodeToLean(
+  node: ts.TypeNode,
+  sourceFile: ts.SourceFile,
+  options?: TypeLoweringOptions,
+): EmitEffect<string> {
   return Effect.gen(function* () {
     switch (node.kind) {
       case ts.SyntaxKind.BigIntKeyword:
-      case ts.SyntaxKind.NumberKeyword:
         return "Int";
+      case ts.SyntaxKind.NumberKeyword:
+        return options?.numberType ?? "Int";
       case ts.SyntaxKind.BooleanKeyword:
         return "Bool";
       case ts.SyntaxKind.StringKeyword:
@@ -368,13 +385,13 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
     }
 
     if (ts.isTypeOperatorNode(node) && node.operator === ts.SyntaxKind.ReadonlyKeyword) {
-      return yield* typeNodeToLean(node.type, sourceFile);
+      return yield* typeNodeToLean(node.type, sourceFile, options);
     }
 
     if (ts.isTupleTypeNode(node)) {
       const elemTypes = yield* Effect.forEach(node.elements, (el) => {
         const inner = ts.isNamedTupleMember(el) ? el.type : el;
-        return typeNodeToLean(inner, sourceFile).pipe(Effect.map(wrapIfCompound));
+        return typeNodeToLean(inner, sourceFile, options).pipe(Effect.map(wrapIfCompound));
       });
       if (elemTypes.length === 0) return "Unit";
       if (elemTypes.length === 1) return elemTypes[0]!;
@@ -438,6 +455,21 @@ export function typeNodeToLean(node: ts.TypeNode, sourceFile: ts.SourceFile): Em
         const elem = node.typeArguments?.[0];
         return elem ? yield* typeNodeToLean(elem, sourceFile) : "Unit";
       }
+      if (name === "Map" || name === "ReadonlyMap") {
+        const k = node.typeArguments?.[0];
+        const v = node.typeArguments?.[1];
+        const kLean = k ? wrapIfCompound(yield* typeNodeToLean(k, sourceFile)) : "String";
+        const vLean = v ? wrapIfCompound(yield* typeNodeToLean(v, sourceFile)) : "Unit";
+        return `Std.ExtHashMap ${kLean} ${vLean}`;
+      }
+      if (name === "Set" || name === "ReadonlySet") {
+        const elem = node.typeArguments?.[0];
+        const elemLean = elem ? wrapIfCompound(yield* typeNodeToLean(elem, sourceFile)) : "String";
+        return `Std.ExtHashSet ${elemLean}`;
+      }
+      if (name === "Float64" || name === "UInt64" || name === "BitVec64") {
+        return "BitVec 64";
+      }
       if (name === "UInt32" || name === "BitVec32") {
         return "BitVec 32";
       }
@@ -494,6 +526,7 @@ function wrapIfCompound(leanType: string): string {
 export function formatParams(
   params: ts.NodeArray<ts.ParameterDeclaration>,
   sourceFile: ts.SourceFile,
+  options?: TypeLoweringOptions,
 ): EmitEffect<string> {
   return Effect.forEach(params, (p) =>
     Effect.gen(function* () {
@@ -510,7 +543,7 @@ export function formatParams(
             const propKey = el.propertyName ? propertyNameText(el.propertyName) : el.name.getText(sourceFile);
             const localName = leanIdent(el.name.getText(sourceFile));
             const propType = typeByProp.get(propKey);
-            const ty = propType ? yield* typeNodeToLean(propType, sourceFile) : "Unit";
+            const ty = propType ? yield* typeNodeToLean(propType, sourceFile, options) : "Unit";
             return `(${localName} : ${ty})`;
           }),
         );
@@ -518,7 +551,7 @@ export function formatParams(
       }
 
       const name = leanIdent(p.name.getText());
-      const ty = p.type ? yield* typeNodeToLean(p.type, sourceFile) : "Unit";
+      const ty = p.type ? yield* typeNodeToLean(p.type, sourceFile, options) : "Unit";
       return p.questionToken
         ? `(${name} : Option ${wrapIfCompound(ty)} := none)`
         : `(${name} : ${ty})`;

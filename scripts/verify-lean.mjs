@@ -21,7 +21,7 @@ const proofSuites = [
 ];
 
 for (const dir of lakeProjects) {
-  const res = spawnSync("lake", ["-d", dir, "build"], { stdio: "inherit" });
+  const res = spawnSync("lake", ["build"], { cwd: dir, stdio: "inherit" });
   if (res.status !== 0) process.exit(res.status ?? 1);
 }
 

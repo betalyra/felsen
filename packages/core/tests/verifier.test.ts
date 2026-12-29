@@ -483,9 +483,9 @@ describe("ts2lean emitter", () => {
     expect(out).toContain("in xs.zipIdx do");
     expect(out).toContain("out := out ++ [__elem_xs_i]");
     expect(out).toContain("break");
-    expect(out).toContain("let mut seen := []");
-    expect(out).toContain("seen := (k, true) :: seen.filter (fun p => p.1 != k)");
-    expect(out).toContain("(seen.any (fun p => p.1 == \"ok\"))");
+    expect(out).toContain("let mut seen := (∅ : Std.ExtHashMap _ _)");
+    expect(out).toContain("seen := seen.insert k true");
+    expect(out).toContain("(seen.contains \"ok\")");
   });
 
   it("lowers stateful ES6 classes into Lean structures and pure state-transition functions", () => {
@@ -541,7 +541,6 @@ describe("ts2lean emitter", () => {
         return (~(a & m)) ^ (a | m);
       }
 
-      /** @partial_fixpoint */
       export function searchUp(i: bigint): bigint | undefined {
         if (i === 10n) {
           return i;

@@ -3,12 +3,14 @@ import { Effect } from "effect";
 import ts from "typescript";
 import { type DialectId } from "./dialect.js";
 import { type LintDiagnostic, SubsetViolationError } from "./errors.js";
+import { type FeatureId, resolveFeaturePlugins } from "./features.js";
 
 export type { LintDiagnostic };
 
 export interface LintPlugin {
   readonly name: string;
   readonly allowedEffectImports?: ReadonlyArray<string>;
+  readonly allowNumber?: boolean;
   readonly allowClass?: (node: ts.ClassDeclaration, sourceFile: ts.SourceFile) => boolean;
   readonly checkNode?: (
     node: ts.Node,
@@ -19,6 +21,7 @@ export interface LintPlugin {
 
 export interface LintOptions {
   readonly dialect?: DialectId;
+  readonly features?: ReadonlyArray<FeatureId>;
   readonly plugins?: ReadonlyArray<LintPlugin>;
 }
 
@@ -101,10 +104,15 @@ export function lintSourceFile(
   diagnostics: Array<LintDiagnostic>,
   options?: LintOptions,
 ): void {
+  const effectivePlugins = [
+    ...resolveFeaturePlugins(options?.features).lintPlugins,
+    ...(options?.plugins ?? []),
+  ];
+  const allowNumber = effectivePlugins.some((p) => p.allowNumber === true);
   const allowedEffectImports = new Set(
     options?.dialect === "vanilla" ? [] : ALLOWLISTED_EFFECT_IMPORTS,
   );
-  options?.plugins?.forEach((p) => {
+  effectivePlugins.forEach((p) => {
     p.allowedEffectImports?.forEach((imp) => allowedEffectImports.add(imp));
   });
   const report = (node: ts.Node, rule: string, message: string): void => {
@@ -122,17 +130,17 @@ export function lintSourceFile(
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
       report(node, "no-any-or-unknown", "`any` is forbidden in verified modules.");
     }
-    options?.plugins?.forEach((p) => {
+    effectivePlugins.forEach((p) => {
       p.checkNode?.(node, sourceFile, report);
     });
     if (node.kind === ts.SyntaxKind.UnknownKeyword) {
       report(node, "no-any-or-unknown", "`unknown` is forbidden in verified modules. Validate boundaries with Effect Schema outside the verified folder.");
     }
 
-    if (node.kind === ts.SyntaxKind.NumberKeyword) {
+    if (node.kind === ts.SyntaxKind.NumberKeyword && !allowNumber) {
       report(node, "no-number-type", "JS `number` (IEEE 754 float64) is forbidden in verified modules. Use `bigint` instead.");
     }
-    if (ts.isNumericLiteral(node)) {
+    if (ts.isNumericLiteral(node) && !allowNumber) {
       const parent = node.parent;
       const isLengthCompare =
         parent !== undefined &&
@@ -160,7 +168,7 @@ export function lintSourceFile(
     }
 
     if (ts.isClassDeclaration(node)) {
-      const allowedByPlugin = options?.plugins?.some((p) => p.allowClass?.(node, sourceFile)) ?? false;
+      const allowedByPlugin = effectivePlugins.some((p) => p.allowClass?.(node, sourceFile));
       if (!allowedByPlugin) {
         report(node, "no-class", "`class` is forbidden in verified modules. Use readonly types, pure functions, and `Context.Service`.");
       }

@@ -38,7 +38,7 @@ def stepWorkflow (state : WorkflowState) (event : WorkflowEvent) : Except Workfl
   | .RunActivity event_activityId =>
     match state.status with
     | .Running =>
-      let alreadyDone := state.completedIds
+      let alreadyDone := (Std.ExtHashSet.ofList state.completedIds)
       if (alreadyDone.contains event_activityId) then
         Except.ok (state)
       else
@@ -113,7 +113,7 @@ theorem replay_idempotent (s : WorkflowState) (id : String)
     stepWorkflow s (WorkflowEvent.RunActivity id) = Except.ok s := by
   unfold stepWorkflow
   rw [hrun]
-  simp only [hdone, ↓reduceIte]
+  simp only [Std.ExtHashSet.contains_ofList, hdone, ↓reduceIte]
 
 /-- Theorem 2 (No Completion While Compensating or Rolled Back):
     `CompleteWorkflow` is strictly rejected in `Compensating` and `RolledBack` states. -/
@@ -148,10 +148,10 @@ theorem stepWorkflow_preserves_inv (s s' : WorkflowState) (e : WorkflowEvent)
       rw [hs] at hstep
       dsimp only at hstep
       by_cases hdone : s.completedIds.contains id = true
-      · simp only [hdone, ↓reduceIte] at hstep
+      · simp only [Std.ExtHashSet.contains_ofList, hdone, ↓reduceIte] at hstep
         cases hstep
         exact ⟨hge, hnoComp, hrolled⟩
-      · simp only [hdone] at hstep
+      · simp only [Std.ExtHashSet.contains_ofList, hdone] at hstep
         cases hstep
         refine ⟨by dsimp only; omega, fun _ => hnoComp (by rw [hs]; decide), fun h => by cases h⟩
     | Compensating => unfold stepWorkflow at hstep; rw [hs] at hstep; cases hstep

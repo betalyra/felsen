@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import ts from "typescript";
 import { type UnsupportedSyntaxError } from "../errors.js";
 import { checkImperativeAliasing } from "./aliasing.js";
-import { formatParams, parseReturnType } from "./type-lowering.js";
+import { formatParams, parseReturnType, resolveTypeLoweringOptions } from "./type-lowering.js";
 import {
   type EmitContext,
   type EmitEffect,
@@ -34,48 +34,140 @@ function containsSelfCall(node: ts.Node, fnName: string): boolean {
   return found;
 }
 
-function extractTerminationMeasure(
-  declNode: ts.Node,
-  params: ts.NodeArray<ts.ParameterDeclaration>,
+function isParamDecreasedInSelfCalls(
+  body: ts.Block,
+  fnName: string,
+  paramIdx: number,
+  paramName: string,
+): boolean {
+  let decreased = false;
+  const visit = (n: ts.Node): void => {
+    if (decreased) return;
+    if (
+      ts.isCallExpression(n) &&
+      ts.isIdentifier(n.expression) &&
+      n.expression.text === fnName
+    ) {
+      const arg = n.arguments[paramIdx];
+      if (
+        arg &&
+        ts.isBinaryExpression(arg) &&
+        arg.operatorToken.kind === ts.SyntaxKind.MinusToken &&
+        ts.isIdentifier(arg.left) &&
+        arg.left.text === paramName
+      ) {
+        decreased = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(body);
+  return decreased;
+}
+
+function isTailRecursive(body: ts.Block, fnName: string): boolean {
+  let hasSelfCall = false;
+  let allInTailPos = true;
+
+  const checkTailExpr = (expr: ts.Expression): void => {
+    if (ts.isParenthesizedExpression(expr)) {
+      checkTailExpr(expr.expression);
+      return;
+    }
+    if (ts.isConditionalExpression(expr)) {
+      if (containsSelfCall(expr.condition, fnName)) allInTailPos = false;
+      checkTailExpr(expr.whenTrue);
+      checkTailExpr(expr.whenFalse);
+      return;
+    }
+    if (
+      ts.isCallExpression(expr) &&
+      ts.isIdentifier(expr.expression) &&
+      expr.expression.text === fnName
+    ) {
+      hasSelfCall = true;
+      if (expr.arguments.some((a) => containsSelfCall(a, fnName))) {
+        allInTailPos = false;
+      }
+      return;
+    }
+    if (containsSelfCall(expr, fnName)) {
+      allInTailPos = false;
+    }
+  };
+
+  const checkStmts = (stmts: ReadonlyArray<ts.Statement>): void => {
+    for (const s of stmts) {
+      if (ts.isReturnStatement(s)) {
+        if (s.expression) checkTailExpr(s.expression);
+      } else if (ts.isIfStatement(s)) {
+        if (containsSelfCall(s.expression, fnName)) allInTailPos = false;
+        checkStmts(ts.isBlock(s.thenStatement) ? s.thenStatement.statements : [s.thenStatement]);
+        if (s.elseStatement) {
+          checkStmts(ts.isBlock(s.elseStatement) ? s.elseStatement.statements : [s.elseStatement]);
+        }
+      } else if (ts.isBlock(s)) {
+        checkStmts(s.statements);
+      } else if (containsSelfCall(s, fnName)) {
+        allInTailPos = false;
+      }
+    }
+  };
+
+  checkStmts(body.statements);
+  return hasSelfCall && allInTailPos;
+}
+
+function inferTerminationClause(
+  stmt: ts.FunctionDeclaration,
   sourceFile: ts.SourceFile,
   unions: ReadonlyMap<string, UnionInfo>,
-): string | undefined {
-  const fullText = sourceFile.getFullText();
-  const ranges = ts.getLeadingCommentRanges(fullText, declNode.getFullStart()) ?? [];
-  for (const r of ranges) {
-    const comment = fullText.slice(r.pos, r.end);
-    const match = /@termination_by\s+([^\n*]+)/.exec(comment);
-    if (match?.[1]) {
-      return match[1].trim();
-    }
-  }
-  // If any parameter is a recursive inductive ADT in `unions`, let Lean 4 use structural recursion automatically.
-  for (const p of params) {
+  forceTerminationMeasure: boolean,
+): string {
+  const fnName = stmt.name!.text;
+  const body = stmt.body!;
+  const isSelfRec = containsSelfCall(body, fnName);
+  if (!forceTerminationMeasure && !isSelfRec) return "";
+
+  // Structural recursion on an inductive ADT parameter: let Lean 4 infer it natively.
+  for (const p of stmt.parameters) {
     if (p.type && ts.isTypeReferenceNode(p.type)) {
       const tname = p.type.typeName.getText(sourceFile);
-      if (unions.has(tname)) return undefined;
+      if (unions.has(tname)) return "";
     }
   }
-  for (const p of params) {
+
+  // If a `bigint` parameter is visibly decreased (`p - k`) or mutually recursive, use `termination_by p.toNat`.
+  for (let i = 0; i < stmt.parameters.length; i += 1) {
+    const p = stmt.parameters[i]!;
     if (!ts.isIdentifier(p.name) || !p.type) continue;
     const pname = leanIdent(p.name.text);
     if (p.type.kind === ts.SyntaxKind.BigIntKeyword) {
-      return `${pname}.toNat`;
+      if (forceTerminationMeasure || isParamDecreasedInSelfCalls(body, fnName, i, p.name.text)) {
+        return `\ntermination_by ${pname}.toNat`;
+      }
     }
     if (ts.isTypeReferenceNode(p.type)) {
       const tname = p.type.typeName.getText(sourceFile);
       if (tname === "ReadonlyArray" || tname === "Array" || tname === "NonEmptyArray") {
-        return `${pname}.length`;
+        return `\ntermination_by ${pname}.length`;
       }
     }
   }
-  return undefined;
-}
 
-function hasPartialFixpointAnnotation(declNode: ts.Node, sourceFile: ts.SourceFile): boolean {
-  const fullText = sourceFile.getFullText();
-  const ranges = ts.getLeadingCommentRanges(fullText, declNode.getFullStart()) ?? [];
-  return ranges.some((r) => /@partial_fixpoint\b/.test(fullText.slice(r.pos, r.end)));
+  // Tail-recursive function without an obvious decreasing measure -> Lean 4.37 `partial_fixpoint`
+  if (isTailRecursive(body, fnName)) {
+    return "\npartial_fixpoint";
+  }
+
+  // Fallback for general bigint recursion
+  for (const p of stmt.parameters) {
+    if (ts.isIdentifier(p.name) && p.type?.kind === ts.SyntaxKind.BigIntKeyword) {
+      return `\ntermination_by ${leanIdent(p.name.text)}.toNat`;
+    }
+  }
+  return "";
 }
 
 export const emitFunctionDecl = Effect.fnUntraced(function* (
@@ -86,8 +178,9 @@ export const emitFunctionDecl = Effect.fnUntraced(function* (
   const rawName = stmt.name!.text;
   const name = leanIdent(rawName);
   const tparamsStr = formatTypeParams(stmt.typeParameters);
-  const paramsStr = yield* formatParams(stmt.parameters, baseCtx.sourceFile);
-  const ret = yield* parseReturnType(stmt.type, baseCtx.sourceFile);
+  const typeOpts = resolveTypeLoweringOptions(baseCtx.plugins);
+  const paramsStr = yield* formatParams(stmt.parameters, baseCtx.sourceFile, typeOpts);
+  const ret = yield* parseReturnType(stmt.type, baseCtx.sourceFile, typeOpts);
 
   const fnCtx: EmitContext = {
     ...baseCtx,
@@ -101,17 +194,12 @@ export const emitFunctionDecl = Effect.fnUntraced(function* (
   const body = yield* emitBlock(stmt.body!.statements, fnCtx);
   const wrapped = ret.mode === "effectM" ? `fun env =>\n${indent(body, 2)}` : body;
   const sig = [name, tparamsStr, paramsStr].filter((s) => s.length > 0).join(" ");
-  const isPartialFix = hasPartialFixpointAnnotation(stmt, baseCtx.sourceFile);
-  const isRec = forceTerminationMeasure || containsSelfCall(stmt.body!, rawName);
-  const termMeasure =
-    !isPartialFix && isRec
-      ? extractTerminationMeasure(stmt, stmt.parameters, baseCtx.sourceFile, baseCtx.unions)
-      : undefined;
-  const termSuffix = isPartialFix
-    ? "\npartial_fixpoint"
-    : termMeasure
-      ? `\ntermination_by ${termMeasure}`
-      : "";
+  const termSuffix = inferTerminationClause(
+    stmt,
+    baseCtx.sourceFile,
+    baseCtx.unions,
+    forceTerminationMeasure,
+  );
   return `def ${sig} : ${ret.leanReturnType} :=\n${indent(wrapped, 2)}${termSuffix}`;
 });
 
@@ -122,8 +210,9 @@ export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const name = leanIdent(rawName);
   const tparamsStr = formatTypeParams(fn.typeParameters);
-  const paramsStr = yield* formatParams(fn.parameters, baseCtx.sourceFile);
-  const ret = yield* parseReturnType(fn.type, baseCtx.sourceFile);
+  const typeOpts = resolveTypeLoweringOptions(baseCtx.plugins);
+  const paramsStr = yield* formatParams(fn.parameters, baseCtx.sourceFile, typeOpts);
+  const ret = yield* parseReturnType(fn.type, baseCtx.sourceFile, typeOpts);
 
   // If return type unified `E | E2` -> `E` or `A | B` -> `A`, keep the second type parameter unified
   const retText = fn.type ? fn.type.getText(baseCtx.sourceFile) : "";
@@ -175,8 +264,9 @@ export const emitEffectFnDecl = Effect.fnUntraced(function* (
   baseCtx: EmitContext,
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const name = leanIdent(rawName);
-  const paramsStr = yield* formatParams(genFn.parameters, baseCtx.sourceFile);
-  const ret = yield* parseReturnType(genFn.type, baseCtx.sourceFile);
+  const typeOpts = resolveTypeLoweringOptions(baseCtx.plugins);
+  const paramsStr = yield* formatParams(genFn.parameters, baseCtx.sourceFile, typeOpts);
+  const ret = yield* parseReturnType(genFn.type, baseCtx.sourceFile, typeOpts);
 
   const fnCtx: EmitContext = {
     ...baseCtx,
@@ -433,7 +523,10 @@ function hasImperativeConstruct(stmts: ReadonlyArray<ts.Statement>): boolean {
           node.operator === ts.SyntaxKind.MinusMinusToken)) ||
       (ts.isCallExpression(node) &&
         ts.isPropertyAccessExpression(node.expression) &&
-        (node.expression.name.text === "push" || node.expression.name.text === "set"))
+        (node.expression.name.text === "push" ||
+          node.expression.name.text === "set" ||
+          node.expression.name.text === "add" ||
+          node.expression.name.text === "delete"))
     ) {
       found = true;
       return;
@@ -452,7 +545,10 @@ function collectMutatedVars(stmts: ReadonlyArray<ts.Statement>): ReadonlySet<str
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
-      (node.expression.name.text === "push" || node.expression.name.text === "set") &&
+      (node.expression.name.text === "push" ||
+        node.expression.name.text === "set" ||
+        node.expression.name.text === "add" ||
+        node.expression.name.text === "delete") &&
       ts.isIdentifier(node.expression.expression)
     ) {
       mutated.add(node.expression.expression.text);
@@ -559,7 +655,7 @@ function emitDoStatements(
           const pushed = yield* Effect.forEach(e.arguments, (a) => emitExpr(a, ctx));
           return `${arrName} := ${arrName} ++ [${pushed.join(", ")}]`;
         }
-        // `map.set(k, v)` -> `map := (k, v) :: map.filter (fun p => p.1 != k)`
+        // `map.set(k, v)` -> `map := map.insert k v`
         if (
           ts.isCallExpression(e) &&
           ts.isPropertyAccessExpression(e.expression) &&
@@ -568,9 +664,33 @@ function emitDoStatements(
           ts.isIdentifier(e.expression.expression)
         ) {
           const mapName = leanIdent(e.expression.expression.text);
-          const kLean = yield* emitExpr(e.arguments[0]!, ctx);
-          const vLean = yield* emitExpr(e.arguments[1]!, ctx);
-          return `${mapName} := (${kLean}, ${vLean}) :: ${mapName}.filter (fun p => p.1 != ${kLean})`;
+          const kLean = wrapArg(yield* emitExpr(e.arguments[0]!, ctx));
+          const vLean = wrapArg(yield* emitExpr(e.arguments[1]!, ctx));
+          return `${mapName} := ${mapName}.insert ${kLean} ${vLean}`;
+        }
+        // `set.add(k)` -> `set := set.insert k`
+        if (
+          ts.isCallExpression(e) &&
+          ts.isPropertyAccessExpression(e.expression) &&
+          e.expression.name.text === "add" &&
+          e.arguments.length === 1 &&
+          ts.isIdentifier(e.expression.expression)
+        ) {
+          const setName = leanIdent(e.expression.expression.text);
+          const kLean = wrapArg(yield* emitExpr(e.arguments[0]!, ctx));
+          return `${setName} := ${setName}.insert ${kLean}`;
+        }
+        // `mapOrSet.delete(k)` -> `mapOrSet := mapOrSet.erase k`
+        if (
+          ts.isCallExpression(e) &&
+          ts.isPropertyAccessExpression(e.expression) &&
+          e.expression.name.text === "delete" &&
+          e.arguments.length === 1 &&
+          ts.isIdentifier(e.expression.expression)
+        ) {
+          const targetName = leanIdent(e.expression.expression.text);
+          const kLean = wrapArg(yield* emitExpr(e.arguments[0]!, ctx));
+          return `${targetName} := ${targetName}.erase ${kLean}`;
         }
         // `i++` / `++i` / `i--` / `--i`
         if (
@@ -755,8 +875,15 @@ export function emitExpr(
       const idxLean = yield* emitExpr(expr.argumentExpression, ctx);
       return `(${arrLean}[Int.toNat ${wrapArg(idxLean)}]!)`;
     }
-    if (ts.isBigIntLiteral(expr)) return `(${expr.text.replace(/n$/, "")} : Int)`;
-    if (ts.isNumericLiteral(expr)) return `(${expr.text} : Int)`;
+    if (ts.isBigIntLiteral(expr)) {
+      const rawNum = expr.text.replace(/n$/, "");
+      const bvWidth = inferBitVecLiteralWidth(expr, ctx, expectedTypeName);
+      return bvWidth !== undefined ? `(${rawNum}#${bvWidth})` : `(${rawNum} : Int)`;
+    }
+    if (ts.isNumericLiteral(expr)) {
+      const numType = resolveTypeLoweringOptions(ctx.plugins)?.numberType ?? "Int";
+      return `(${expr.text} : ${numType})`;
+    }
     if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
       return yield* emitLambda(expr, ctx);
     }
@@ -860,16 +987,18 @@ export function emitExpr(
       ts.isIdentifier(expr.expression) &&
       expr.expression.text === "Map"
     ) {
-      return "[]";
+      return "(∅ : Std.ExtHashMap _ _)";
     }
     if (
       ts.isNewExpression(expr) &&
       ts.isIdentifier(expr.expression) &&
-      expr.expression.text === "Set" &&
-      expr.arguments &&
-      expr.arguments.length === 1
+      expr.expression.text === "Set"
     ) {
-      return yield* emitExpr(expr.arguments[0]!, ctx);
+      if (expr.arguments && expr.arguments.length === 1) {
+        const inner = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        return `(Std.ExtHashSet.ofList ${inner})`;
+      }
+      return "(∅ : Std.ExtHashSet _)";
     }
     if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
       const method = expr.expression.name.text;
@@ -877,14 +1006,6 @@ export function emitExpr(
       if (method === "has" && expr.arguments.length === 1) {
         const recvLean = yield* emitExpr(recv, ctx);
         const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
-        const isMap =
-          recvType.startsWith("Map<") ||
-          recvType.startsWith("ReadonlyMap<") ||
-          (ts.isIdentifier(recv) && ctx.fieldRewrites.has(`__map__:${recv.text}`));
-        if (isMap) {
-          return `(${recvLean}.any (fun p => p.1 == ${argLean}))`;
-        }
         return `(${recvLean}.contains ${argLean})`;
       }
       if (method === "get" && expr.arguments.length === 1) {
@@ -896,7 +1017,7 @@ export function emitExpr(
         if (isMap) {
           const recvLean = yield* emitExpr(recv, ctx);
           const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-          return `((${recvLean}.find? (fun p => p.1 == ${argLean})).map Prod.snd)`;
+          return `(${recvLean}.get? ${argLean})`;
         }
       }
       if (method === "slice" && (expr.arguments.length === 1 || expr.arguments.length === 2)) {
@@ -1404,6 +1525,33 @@ const emitObjectLiteral = Effect.fnUntraced(function* (
     ? `{ ${entries.join(", ")} : ${expectedTypeName} }`
     : `{ ${entries.join(", ")} }`;
 });
+
+function bitVecWidthForTypeName(name: string | undefined): number | undefined {
+  if (name === "Float64" || name === "BitVec64" || name === "UInt64") return 64;
+  if (name === "BitVec32" || name === "UInt32") return 32;
+  if (name === "BitVec8" || name === "UInt8") return 8;
+  return undefined;
+}
+
+function inferBitVecLiteralWidth(
+  expr: ts.BigIntLiteral,
+  ctx: EmitContext,
+  expectedTypeName?: string,
+): number | undefined {
+  const fromExpected = bitVecWidthForTypeName(expectedTypeName);
+  if (fromExpected !== undefined) return fromExpected;
+  if (ts.isVariableDeclaration(expr.parent) && expr.parent.type && ts.isTypeReferenceNode(expr.parent.type)) {
+    const w = bitVecWidthForTypeName(expr.parent.type.typeName.getText(ctx.sourceFile));
+    if (w !== undefined) return w;
+  }
+  if (ts.isBinaryExpression(expr.parent)) {
+    const sibling = expr.parent.left === expr ? expr.parent.right : expr.parent.left;
+    const siblingType = ctx.checker.getTypeAtLocation(sibling);
+    const w = bitVecWidthForTypeName(siblingType.aliasSymbol?.getName());
+    if (w !== undefined) return w;
+  }
+  return undefined;
+}
 
 function unwrapAsCast(expr: ts.Expression): ts.Expression {
   return ts.isAsExpression(expr) ? unwrapAsCast(expr.expression) : expr;

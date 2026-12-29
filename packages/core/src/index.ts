@@ -30,6 +30,16 @@ export {
   UnsupportedSyntaxError,
 } from "./errors.js";
 export {
+  type FeatureId,
+  type FeatureSpec,
+  floatFeature,
+  formatLakeRequiresToml,
+  getFeatureSpec,
+  isFeatureId,
+  type LakeRequireSpec,
+  resolveFeaturePlugins,
+} from "./features.js";
+export {
   LakeLspClient,
   type LspCheckResult,
   type LspDiagnostic,
