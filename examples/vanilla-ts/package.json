@@ -4,18 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint:verified": "tslean lint --dialect vanilla",
-    "ts2lean": "tslean emit --dialect vanilla",
-    "watch": "tslean watch --dialect vanilla",
-    "dev": "tslean watch --dialect vanilla",
-    "check:proofs": "tslean check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
+    "lint:verified": "felsen lint --dialect vanilla",
+    "ts2lean": "felsen emit --dialect vanilla",
+    "watch": "felsen watch --dialect vanilla",
+    "dev": "felsen watch --dialect vanilla",
+    "check:proofs": "felsen check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
     "typecheck": "tsc --noEmit",
     "lean:build": "lake build",
     "test": "vitest run",
     "verify": "pnpm lint:verified && pnpm typecheck && pnpm ts2lean && pnpm lean:build && pnpm check:proofs && pnpm test"
   },
   "devDependencies": {
-    "@tslean/cli": "workspace:*",
+    "@felsen/cli": "workspace:*",
     "@types/node": "^22.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"

@@ -7,6 +7,7 @@ import {
   checkProofsIntegrityEffect,
   CliUsageError,
   computeTheoremCoverage,
+  DEFAULT_LEAN_TOOLCHAIN,
   type DialectId,
   emitLeanForProgramEffect,
   emitLeanModuleEffect,
@@ -18,25 +19,28 @@ import {
   getDialectPreset,
   isFeatureId,
   lintVerifiedProgramEffect,
+  loadFelsenConfig,
   loadTsProgramEffect,
   type ProofViolation,
+  renderInitLakefileToml,
   resolveDialectEmitOptions,
   resolveFeaturePlugins,
   startWatchMode,
   toPascalCase,
+  FELSEN_CONFIG_FILENAME,
   writeFileIfChangedEffect,
-} from "@tslean/core";
+} from "@felsen/core";
 import {
   effectCoreLintPlugin,
   effectCoreLoweringPlugin,
-} from "@tslean/effect";
+} from "@felsen/effect";
 import { Effect } from "effect";
 import ts from "typescript";
 
 type CliDialect = DialectId | "effect-core";
 
 interface CliArgs {
-  readonly command: "lint" | "emit" | "oracle" | "scaffold" | "check-proofs" | "watch";
+  readonly command: "init" | "lint" | "emit" | "oracle" | "scaffold" | "check-proofs" | "watch";
   readonly dialect: CliDialect;
   readonly features: ReadonlyArray<FeatureId>;
   readonly verifiedDir: string;
@@ -59,11 +63,9 @@ interface CliArgs {
 }
 
 const USAGE =
-  "Usage: tslean <lint|emit|oracle|scaffold|check-proofs|watch> [--dialect vanilla|effect|effect-core] [--feature float] [--verified-dir src/verified] [--out-dir .tslean/Generated] [--file path.ts --symbols a,b --out out.lean --module Mod.Name] [--fn name --import Mod --namespace Ns]";
+  "Usage: felsen <init|lint|emit|oracle|scaffold|check-proofs|watch> [--dialect vanilla|effect|effect-core] [--feature float] [--verified-dir src/verified] [--out-dir .felsen/Generated] [--file path.ts --symbols a,b --out out.lean --module Mod.Name] [--fn name --import Mod --namespace Ns]";
 
-function detectDefaultDialect(cwd: string, argv: ReadonlyArray<string>): DialectId {
-  const invokedBin = path.basename(argv[1] ?? "");
-  if (invokedBin.includes("effect-lean")) return "effect";
+function detectDefaultDialect(cwd: string): DialectId {
   const pkgPath = path.join(cwd, "package.json");
   if (fs.existsSync(pkgPath)) {
     try {
@@ -167,12 +169,13 @@ const parseFlagsEffect = (
   }
 };
 
-const parseArgsEffect = Effect.fn("tslean.parseArgs")(function* (
+const parseArgsEffect = Effect.fn("felsen.parseArgs")(function* (
   cwd: string,
   argv: ReadonlyArray<string>,
 ): Effect.fn.Return<CliArgs, CliUsageError> {
   const command = argv[2];
   if (
+    command !== "init" &&
     command !== "lint" &&
     command !== "emit" &&
     command !== "oracle" &&
@@ -183,27 +186,71 @@ const parseArgsEffect = Effect.fn("tslean.parseArgs")(function* (
     return yield* new CliUsageError({ message: USAGE });
   }
 
+  const fileCfg = loadFelsenConfig(cwd);
   return yield* parseFlagsEffect(argv.slice(3), {
     command,
-    dialect: detectDefaultDialect(cwd, argv),
-    features: [],
-    verifiedDir: "src/verified",
-    lakeDir: ".",
+    dialect: fileCfg?.dialect ?? detectDefaultDialect(cwd),
+    features: fileCfg?.features ?? [],
+    verifiedDir: fileCfg?.verifiedDir ?? "src/verified",
+    ...(fileCfg?.outDir !== undefined ? { outDir: fileCfg.outDir } : {}),
+    lakeDir: fileCfg?.lakeDir ?? ".",
     verifyAxioms: false,
     checkTamper: false,
     requireCoverage: false,
     followReexports: false,
-    modulePrefix: "Generated",
-    tsconfig: "tsconfig.json",
+    modulePrefix: fileCfg?.modulePrefix ?? "Generated",
+    tsconfig: fileCfg?.tsconfig ?? "tsconfig.json",
   });
 });
 
-const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArray<string>) {
+const runCli = Effect.fn("felsen.cli")(function* (cwd: string, argv: ReadonlyArray<string>) {
   const args = yield* parseArgsEffect(cwd, argv);
   const baseDialect: DialectId = args.dialect === "vanilla" ? "vanilla" : "effect";
   const isEffectCore = args.dialect === "effect-core";
   const preset = getDialectPreset(baseDialect);
   const effectiveOutDir = args.outDir ?? preset.defaultOutDir;
+
+  // Initialize a project with felsen.config.json, lean-toolchain, lakefile.toml, and src/verified/
+  if (args.command === "init") {
+    const projectName = toPascalCase(path.basename(cwd));
+    const configPath = path.join(cwd, FELSEN_CONFIG_FILENAME);
+    const toolchainPath = path.join(cwd, "lean-toolchain");
+    const lakefilePath = path.join(cwd, "lakefile.toml");
+    const verifiedPath = path.resolve(cwd, args.verifiedDir);
+
+    const configPayload = {
+      dialect: args.dialect,
+      ...(args.features.length > 0 ? { features: args.features } : {}),
+      verifiedDir: args.verifiedDir,
+      lakeDir: args.lakeDir,
+    };
+    yield* writeFileIfChangedEffect(configPath, `${JSON.stringify(configPayload, null, 2)}\n`);
+    if (!fs.existsSync(toolchainPath)) {
+      yield* writeFileIfChangedEffect(toolchainPath, `${DEFAULT_LEAN_TOOLCHAIN}\n`);
+    }
+    if (!fs.existsSync(lakefilePath)) {
+      yield* writeFileIfChangedEffect(
+        lakefilePath,
+        renderInitLakefileToml({
+          projectName,
+          dialect: baseDialect,
+          features: args.features,
+          verifiedDir: args.verifiedDir,
+        }),
+      );
+    }
+    yield* Effect.sync(() => {
+      fs.mkdirSync(verifiedPath, { recursive: true });
+      process.stdout.write(
+        `Initialized felsen project (${args.dialect}${args.features.length > 0 ? `, features: ${args.features.join(", ")}` : ""}):\n` +
+          `  - ${FELSEN_CONFIG_FILENAME}\n` +
+          `  - lean-toolchain (${DEFAULT_LEAN_TOOLCHAIN})\n` +
+          `  - lakefile.toml\n` +
+          `  - ${args.verifiedDir}/\n`,
+      );
+    });
+    return;
+  }
 
   // Proof-integrity gate: ban sorry/admit/axiom/unsafe, check kernel `#print axioms`,
   // optionally verify generated blocks aren't tampered and check exported-symbol theorem coverage
@@ -311,7 +358,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
   if (args.command === "scaffold") {
     if (!args.file) {
       return yield* new CliUsageError({
-        message: "tslean scaffold requires --file <path/to/module.ts>",
+        message: "felsen scaffold requires --file <path/to/module.ts>",
       });
     }
     const resolvedFile = path.resolve(cwd, args.file);
@@ -364,7 +411,7 @@ const runCli = Effect.fn("tslean.cli")(function* (cwd: string, argv: ReadonlyArr
   if (args.command === "oracle") {
     if (!args.file || !args.fn || !args.importModule || !args.namespace || !args.out) {
       return yield* new CliUsageError({
-        message: "tslean oracle requires --file, --fn, --import, --namespace, and --out",
+        message: "felsen oracle requires --file, --fn, --import, --namespace, and --out",
       });
     }
     const resolvedFile = path.resolve(cwd, args.file);

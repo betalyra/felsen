@@ -5,7 +5,7 @@ import {
   type EmitOptions,
   type LoweringDialect,
   resolveDialectEmitOptions,
-} from "@tslean/core";
+} from "@felsen/core";
 import { effectCoreLoweringPlugin, effectTaggedClassLoweringPlugin } from "./plugins.js";
 
 export {
@@ -17,13 +17,13 @@ export {
 
 export const effectDialect: LoweringDialect = effectDialectPreset;
 
-/** Absolute path to the bundled `EffectLean` Lean 4 Lake library directory. */
+/** Absolute path to the bundled `FelsenEffect` Lean 4 Lake library directory. */
 export const effectLeanLibraryDir: string = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../lean",
 );
 
-/** Resolve `EmitOptions` pre-configured for the Effect-TS dialect (`EffectLean.Prelude`). */
+/** Resolve `EmitOptions` pre-configured for the Effect-TS dialect (`FelsenEffect.Prelude`). */
 export function withEffectDialect(options: EmitOptions = {}): EmitOptions {
   const base = resolveDialectEmitOptions("effect", options);
   return {
@@ -45,4 +45,4 @@ export function withEffectCoreDialect(options: EmitOptions = {}): EmitOptions {
   };
 }
 
-export * from "@tslean/core";
+export * from "@felsen/core";

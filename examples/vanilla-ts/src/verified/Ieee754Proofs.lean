@@ -1,10 +1,10 @@
 import Std.Tactic.BVDecide
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: ieee754.ts -/
 namespace Generated.Ieee754
 
-open TsLean
+open Felsen
 
 abbrev Float64 := Int
 

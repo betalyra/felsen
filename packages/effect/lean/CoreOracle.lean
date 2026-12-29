@@ -1,13 +1,13 @@
-import EffectLean.Concurrency
-import EffectLean.Scope
-import EffectLean.Sync
-import EffectLean.ScheduleLayer
-import EffectLean.Stream
-import EffectLean.LayerDAG
-import EffectLean.Cache
-import EffectLean.FiberRef
+import FelsenEffect.Concurrency
+import FelsenEffect.Scope
+import FelsenEffect.Sync
+import FelsenEffect.ScheduleLayer
+import FelsenEffect.Stream
+import FelsenEffect.LayerDAG
+import FelsenEffect.Cache
+import FelsenEffect.FiberRef
 
-open EffectLean.Core
+open FelsenEffect.Core
 
 def runScopeTrace (ops : List String) : String :=
   let final := ops.foldl (fun s tok =>

@@ -5,7 +5,7 @@ import {
   type LoweringPlugin,
   propertyNameText,
   typeNodeToLean,
-} from "@tslean/core";
+} from "@felsen/core";
 import { Effect } from "effect";
 import ts from "typescript";
 
@@ -29,7 +29,7 @@ function isEffectTaggedOrServiceClass(node: ts.ClassDeclaration, sourceFile: ts.
  * Base Effect-TS LintPlugin: allowlists standard verifiable Effect imports and
  * Effect's nominal tagged-error / service class patterns (`Data.TaggedError`,
  * `Schema.TaggedError`, `Data.TaggedClass`, `Context.Service`, `Effect.Service`)
- * when running on top of `@tslean/core`'s pure vanilla-TS mode.
+ * when running on top of `@felsen/core`'s pure vanilla-TS mode.
  */
 export const effectLintPlugin: LintPlugin = {
   name: "effect",
@@ -118,88 +118,88 @@ export const effectTaggedClassLoweringPlugin: LoweringPlugin = {
 
 /**
  * Effect Core LoweringPlugin: lowers concurrent, scoped, STM, and Stream TypeScript calls
- * directly into `EffectLean.Core` AST constructors (`Scope`, `Ref`, `STM`, `Stream`, `Instr`).
+ * directly into `FelsenEffect.Core` AST constructors (`Scope`, `Ref`, `STM`, `Stream`, `Instr`).
  */
 export const effectCoreLoweringPlugin: LoweringPlugin = {
   name: "effect-core",
-  extraImports: ["EffectLean"],
+  extraImports: ["FelsenEffect"],
   lowerCall: (expr, ctx, { emitExpr, wrapArg }) =>
     Effect.gen(function* () {
       // Scope / resource acquisition
       if (isNamespaceCall(expr, "Scope", "addFinalizer") && expr.arguments.length === 2) {
         const scope = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const fin = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.Scope.addFinalizer ${scope} { id := ${fin} })`;
+        return `(FelsenEffect.Core.Scope.addFinalizer ${scope} { id := ${fin} })`;
       }
       if (isNamespaceCall(expr, "Scope", "close") && expr.arguments.length === 1) {
         const scope = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Scope.close ${scope})`;
+        return `(FelsenEffect.Core.Scope.close ${scope})`;
       }
 
       // Ref operations
       if (isNamespaceCall(expr, "Ref", "get") && expr.arguments.length === 1) {
         const r = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Ref.get ${r})`;
+        return `(FelsenEffect.Core.Ref.get ${r})`;
       }
       if (isNamespaceCall(expr, "Ref", "set") && expr.arguments.length === 2) {
         const r = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const v = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.Ref.set ${r} ${v})`;
+        return `(FelsenEffect.Core.Ref.set ${r} ${v})`;
       }
       if (isNamespaceCall(expr, "Ref", "update") && expr.arguments.length === 2) {
         const r = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const f = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.Ref.update ${r} ${f})`;
+        return `(FelsenEffect.Core.Ref.update ${r} ${f})`;
       }
 
       // Fiber / Concurrency instructions
       if (isNamespaceCall(expr, "Effect", "fork") && expr.arguments.length === 1) {
         const body = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Instr.fork ${body})`;
+        return `(FelsenEffect.Core.Instr.fork ${body})`;
       }
       if (isNamespaceCall(expr, "Effect", "forkDaemon") && expr.arguments.length === 1) {
         const body = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Instr.forkDaemon ${body})`;
+        return `(FelsenEffect.Core.Instr.forkDaemon ${body})`;
       }
       if (isNamespaceCall(expr, "Fiber", "interrupt") && expr.arguments.length === 1) {
         const id = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Instr.interrupt ${id})`;
+        return `(FelsenEffect.Core.Instr.interrupt ${id})`;
       }
 
       // STM / TRef operations
       if (isNamespaceCall(expr, "STM", "readTRef") && expr.arguments.length === 1) {
         const id = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.STM.readTRef ${id})`;
+        return `(FelsenEffect.Core.STM.readTRef ${id})`;
       }
       if (isNamespaceCall(expr, "STM", "writeTRef") && expr.arguments.length === 2) {
         const id = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const val = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.STM.writeTRef ${id} ${val})`;
+        return `(FelsenEffect.Core.STM.writeTRef ${id} ${val})`;
       }
       if (isNamespaceCall(expr, "STM", "commit") && expr.arguments.length === 2) {
         const tx = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const store = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.STM.commitGlobal ${tx} ${store})`;
+        return `(FelsenEffect.Core.STM.commitGlobal ${tx} ${store})`;
       }
 
       // Stream operations
       if (isNamespaceCall(expr, "Stream", "fromIterable") && expr.arguments.length === 1) {
         const xs = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Stream.fromList ${xs})`;
+        return `(FelsenEffect.Core.Stream.fromList ${xs})`;
       }
       if (isNamespaceCall(expr, "Stream", "take") && expr.arguments.length === 2) {
         const s = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const n = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.Stream.take ${n} ${s})`;
+        return `(FelsenEffect.Core.Stream.take ${n} ${s})`;
       }
       if (isNamespaceCall(expr, "Stream", "ensuring") && expr.arguments.length === 2) {
         const s = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         const fin = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
-        return `(EffectLean.Core.Stream.ensuring ${fin} ${s})`;
+        return `(FelsenEffect.Core.Stream.ensuring ${fin} ${s})`;
       }
       if (isNamespaceCall(expr, "Stream", "runCollect") && expr.arguments.length === 1) {
         const s = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
-        return `(EffectLean.Core.Stream.runCollect ${s})`;
+        return `(FelsenEffect.Core.Stream.runCollect ${s})`;
       }
 
       return undefined;

@@ -53,7 +53,7 @@ const MUTATING_BINARY_OPS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 
-export const lintVerifiedProgramEffect = Effect.fn("effect-lean.lintVerifiedProgram")(function* (
+export const lintVerifiedProgramEffect = Effect.fn("felsen.lintVerifiedProgram")(function* (
   program: ts.Program,
   verifiedDir: string,
   options?: LintOptions,
@@ -64,7 +64,7 @@ export const lintVerifiedProgramEffect = Effect.fn("effect-lean.lintVerifiedProg
   }
 });
 
-export const lintSourceFileEffect = Effect.fn("effect-lean.lintSourceFile")(function* (
+export const lintSourceFileEffect = Effect.fn("felsen.lintSourceFile")(function* (
   sourceFile: ts.SourceFile,
   checker: ts.TypeChecker,
   verifiedDir: string,

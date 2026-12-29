@@ -1,9 +1,9 @@
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: expr.ts -/
 namespace Generated.Expr
 
-open TsLean
+open Felsen
 
 inductive Expr where
   | Lit (value : Int)

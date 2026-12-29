@@ -1,4 +1,4 @@
-import effectLean from "@tslean/vite";
+import effectLean from "@felsen/vite";
 
 /**
  * Drop-in Vite config for automatic `lint -> ts2lean -> lake build`
@@ -8,7 +8,7 @@ export default {
   plugins: [
     effectLean({
       verifiedDir: "src/verified",
-      outDir: ".effect-lean/Generated",
+      outDir: ".felsen/Generated",
       modulePrefix: "Generated",
     }),
   ],

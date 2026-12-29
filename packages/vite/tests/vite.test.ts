@@ -8,7 +8,7 @@ import { effectLean, type ViteServerLike } from "../src/index.js";
 const tempDirs: Array<string> = [];
 
 function makeTempProject(tsCode: string): { root: string; verifiedFile: string; proofFile: string } {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "effect-lean-vite-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "felsen-vite-"));
   tempDirs.push(root);
 
   const verifiedDir = path.join(root, "src", "verified");
@@ -83,7 +83,7 @@ afterEach(() => {
   }
 });
 
-describe("effect-lean/vite plugin", () => {
+describe("@felsen/vite plugin", () => {
   it("emits Lean code and runs Lake on buildStart", async () => {
     const { root } = makeTempProject(`
       export function double(n: bigint): bigint {
@@ -102,7 +102,7 @@ describe("effect-lean/vite plugin", () => {
 
     await plugin.buildStart?.();
 
-    const emittedPath = path.join(root, ".effect-lean", "Generated", "Counter.lean");
+    const emittedPath = path.join(root, ".felsen", "Generated", "Counter.lean");
     expect(fs.existsSync(emittedPath)).toBe(true);
     expect(fs.readFileSync(emittedPath, "utf8")).toContain("def double (n : Int) : Int :=");
     expect(lakeRunner).toHaveBeenCalledTimes(1);
@@ -247,7 +247,7 @@ describe("effect-lean/vite plugin", () => {
     fs.writeFileSync(
       proofFile,
       [
-        "import EffectLean.Prelude",
+        "import FelsenEffect.Prelude",
         "",
         "/- BEGIN GENERATED: counter.ts -/",
         "-- stale",

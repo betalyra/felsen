@@ -1,4 +1,4 @@
--- AUTO-GENERATED ORACLE FROM payment.ts BY effect-lean oracle — DO NOT EDIT
+-- AUTO-GENERATED ORACLE FROM payment.ts BY felsen oracle — DO NOT EDIT
 import PaymentProofs
 
 open Generated.Payment

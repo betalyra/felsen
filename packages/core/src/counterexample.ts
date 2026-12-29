@@ -125,3 +125,82 @@ export function findCounterexample<A>(
     shrinkSteps,
   };
 }
+
+export interface LeanFailureDiagnostic {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+  readonly message: string;
+  readonly goal?: string;
+}
+
+/**
+ * Parses Lean 4 / `lake serve` diagnostic output into structured proof-failure records,
+ * extracting any unsolved tactic goal (`⊢ ...`) for clearer developer feedback.
+ */
+export function parseLeanProofFailure(output: string): ReadonlyArray<LeanFailureDiagnostic> {
+  const lines = output.split(/\r?\n/);
+  const diagnostics: Array<LeanFailureDiagnostic> = [];
+  const headerRe = /^(.+?):(\d+):(\d+):\s*error:\s*(.*)$/;
+
+  let current: {
+    file: string;
+    line: number;
+    column: number;
+    message: string;
+    goal?: string;
+  } | null = null;
+
+  for (const line of lines) {
+    const match = headerRe.exec(line);
+    if (match) {
+      if (current) diagnostics.push(current);
+      current = {
+        file: match[1]!,
+        line: Number(match[2]),
+        column: Number(match[3]),
+        message: match[4]!.trim(),
+      };
+      continue;
+    }
+    if (current) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("⊢")) {
+        current.goal = trimmed.slice(1).trim();
+      }
+    }
+  }
+  if (current) diagnostics.push(current);
+  return diagnostics;
+}
+
+function formatTsValue(value: unknown): string {
+  if (typeof value === "bigint") return `${value.toString()}n`;
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(formatTsValue).join(", ")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>).map(
+      ([k, v]) => `${k}: ${formatTsValue(v)}`,
+    );
+    return `{ ${entries.join(", ")} }`;
+  }
+  return String(value);
+}
+
+/**
+ * Formats a `CounterexampleResult` into a concise, readable diagnostic message
+ * with TypeScript literal formatting (e.g. `bigint` `n` suffixes).
+ */
+export function formatCounterexampleDiagnostic<A>(
+  propertyName: string,
+  result: CounterexampleResult<A>,
+): string {
+  if (!result.found) {
+    return `No counterexample found for \`${propertyName}\` across ${result.tested} sampled input(s).`;
+  }
+  return [
+    `Counterexample found for \`${propertyName}\` (after ${result.tested} sample(s), shrunk in ${result.shrinkSteps} step(s)):`,
+    `  minimal input : ${formatTsValue(result.minimal)}`,
+    `  original input: ${formatTsValue(result.original)}`,
+  ].join("\n");
+}

@@ -1,7 +1,15 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { loadFelsenConfig, renderInitLakefileToml, FELSEN_CONFIG_FILENAME } from "../src/config.js";
+import {
+  findCounterexample,
+  formatCounterexampleDiagnostic,
+  parseLeanProofFailure,
+} from "../src/counterexample.js";
 import { formatLakeRequiresToml } from "../src/features.js";
 import { lintSourceFile } from "../src/subset-linter.js";
 import { emitLeanModule, emitLeanModuleEffect } from "../src/ts2lean.js";
@@ -168,14 +176,134 @@ export function addScaled(a: number, b: number): number {
     expect(floatDiags).toHaveLength(0);
 
     const out = emitLeanModule(sf, checker, "Generated.FloatMath", {
-      preludeModule: "TsLean.Prelude",
-      preludeNamespace: "TsLean",
+      preludeModule: "Felsen.Prelude",
+      preludeNamespace: "Felsen",
       features: ["float"],
     });
-    expect(out).toContain("import TsLeanFloat.Prelude");
+    expect(out).toContain("import FelsenFloat.Prelude");
     expect(out).toContain(
       "def addScaled (a : FloatLib.Floats.Binary64) (b : FloatLib.Floats.Binary64) : FloatLib.Floats.Binary64 :=",
     );
     expect(formatLakeRequiresToml(["float"])).toContain('name = "floatlib"');
+  });
+
+  it("lowers everyday Vanilla TS: template literals, string/bigint switch, array HOFs, and float division", () => {
+    const { program, sf } = createVirtualProgram(`
+export function describeScore(name: string, score: bigint): string {
+  return \`\${name}: \${score} pts\`;
+}
+
+export function tierLabel(tier: string): bigint {
+  switch (tier) {
+    case "gold":
+      return 3n;
+    case "silver":
+      return 2n;
+    default:
+      return 1n;
+  }
+}
+
+export function arrayOps(xs: ReadonlyArray<bigint>, ys: ReadonlyArray<bigint>): ReadonlyArray<bigint> {
+  const found = xs.find((x) => x > 0n);
+  const hasZero = xs.includes(0n);
+  const doubled = xs.flatMap((x) => [x, x]);
+  return hasZero && found !== undefined ? doubled.concat(ys).reverse() : ys;
+}
+
+export function half(x: number): number {
+  return x / 2;
+}
+`);
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.VanillaPlus", {
+      preludeModule: "Felsen.Prelude",
+      preludeNamespace: "Felsen",
+      features: ["float"],
+    });
+    expect(out).toContain('(name ++ ": " ++ (toString score) ++ " pts")');
+    expect(out).toContain('match tier with\n  | "gold" =>');
+    expect(out).toContain(".find?");
+    expect(out).toContain(".contains");
+    expect(out).toContain(".flatMap");
+    expect(out).toContain("++ ys).reverse");
+    expect(out).toContain("(x / (2 : FloatLib.Floats.Binary64))");
+  });
+
+  it("parses Lean proof failures and formats shrunk TypeScript counterexamples", () => {
+    const leanErr = [
+      "src/verified/PricingProofs.lean:42:4: error: omega could not prove the goal:",
+      "a b : Int",
+      "⊢ a + b = a",
+    ].join("\n");
+    const parsed = parseLeanProofFailure(leanErr);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.line).toBe(42);
+    expect(parsed[0]!.goal).toBe("a + b = a");
+
+    const ce = findCounterexample(
+      Schema.Struct({ a: Schema.Int, b: Schema.Int }),
+      ({ a, b }) => a + b === a,
+      { count: 100, seed: 7 },
+    );
+    expect(ce.found).toBe(true);
+    const report = formatCounterexampleDiagnostic("add_preserves_left", ce);
+    expect(report).toContain("Counterexample found for `add_preserves_left`");
+    expect(report).toContain("minimal input");
+  });
+
+  it("lowers String methods and Map/Set size & delete operations", () => {
+    const { program, sf } = createVirtualProgram(`
+export function normalizeTag(s: string): boolean {
+  const clean = s.trim().toLowerCase();
+  const parts = clean.split(":");
+  return clean.startsWith("ts") && clean.endsWith("lean") && clean.includes(":") && parts.length > 1;
+}
+
+export function mapStats(m: ReadonlyMap<string, bigint>, s: ReadonlySet<string>): bigint {
+  return m.size + s.size;
+}
+`);
+    const out = emitLeanModule(sf, program.getTypeChecker(), "Generated.StdlibOps", {
+      preludeModule: "Felsen.Prelude",
+      preludeNamespace: "Felsen",
+    });
+    expect(out).toContain(".trimAscii.toString");
+    expect(out).toContain(".toLower");
+    expect(out).toContain('.splitOn ":"');
+    expect(out).toContain('.startsWith "ts"');
+    expect(out).toContain('.endsWith "lean"');
+    expect(out).toContain("(Int.ofNat m.size)");
+    expect(out).toContain("(Int.ofNat s.size)");
+  });
+
+  it("loads felsen.config.json and renders init lakefile.toml for vanilla, float, and effect", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "felsen-cfg-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, FELSEN_CONFIG_FILENAME),
+        JSON.stringify({ dialect: "vanilla", features: ["float"], verifiedDir: "src/verified" }),
+        "utf8",
+      );
+      const loaded = loadFelsenConfig(tmpDir);
+      expect(loaded?.dialect).toBe("vanilla");
+      expect(loaded?.features).toEqual(["float"]);
+      expect(loaded?.verifiedDir).toBe("src/verified");
+
+      const floatLake = renderInitLakefileToml({
+        projectName: "MyApp",
+        dialect: "vanilla",
+        features: ["float"],
+      });
+      expect(floatLake).toContain('name = "FelsenFloat"');
+
+      const effectLake = renderInitLakefileToml({
+        projectName: "MyEffectApp",
+        dialect: "effect",
+        features: [],
+      });
+      expect(effectLake).toContain('name = "FelsenEffect"');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

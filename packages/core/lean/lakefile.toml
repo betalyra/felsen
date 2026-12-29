@@ -1,9 +1,9 @@
-name = "TsLean"
+name = "Felsen"
 version = "0.1.0"
-defaultTargets = ["TsLean", "ts-oracle"]
+defaultTargets = ["Felsen", "ts-oracle"]
 
 [[lean_lib]]
-name = "TsLean"
+name = "Felsen"
 
 [[lean_exe]]
 name = "ts-oracle"

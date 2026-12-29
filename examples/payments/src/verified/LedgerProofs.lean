@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: ledger.ts -/
 namespace Generated.Ledger
 
-open EffectLean
+open FelsenEffect
 
 inductive LedgerError where
   | NonPositiveAmount

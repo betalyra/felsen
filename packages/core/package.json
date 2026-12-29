@@ -1,5 +1,5 @@
 {
-  "name": "@tslean/core",
+  "name": "@felsen/core",
   "version": "0.1.0",
   "type": "module",
   "description": "Deterministic verifiable-subset linter, TypeScript-to-Lean 4 emitter, proof integrity checker, and incremental Lake LSP watcher",

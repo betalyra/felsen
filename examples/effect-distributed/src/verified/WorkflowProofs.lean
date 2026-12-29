@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: workflow.ts -/
 namespace Generated.Workflow
 
-open EffectLean
+open FelsenEffect
 
 inductive WorkflowStatus where
   | Running

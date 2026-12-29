@@ -90,7 +90,7 @@ export function parseAxiomCheckOutput(
   return results;
 }
 
-export const checkProofsIntegrityEffect = Effect.fn("effect-lean.checkProofs")(function* (opts: {
+export const checkProofsIntegrityEffect = Effect.fn("felsen.checkProofs")(function* (opts: {
   readonly proofDir: string;
   readonly lakeDir?: string;
   readonly verifyKernelAxioms?: boolean;
@@ -193,7 +193,7 @@ export function checkGeneratedBlockTamper(
     return {
       file: proofPath,
       line,
-      reason: `Generated Lean block for ${tsBaseName} is stale or hand-tampered (re-run tslean emit).`,
+      reason: `Generated Lean block for ${tsBaseName} is stale or hand-tampered (re-run felsen emit).`,
     };
   }
   return undefined;

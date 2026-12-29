@@ -29,6 +29,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
   unions: Map<string, UnionInfo>,
   structs: Map<string, StructInfo>,
   interfacesByName: ReadonlyMap<string, ts.InterfaceDeclaration> = new Map(),
+  options?: TypeLoweringOptions,
 ): Effect.fn.Return<void, UnsupportedSyntaxError> {
   const name = stmt.name.text;
   const typeParams = stmt.typeParameters?.map((tp) => tp.name.text);
@@ -39,7 +40,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
 
     for (const member of stmt.type.types) {
       if (ts.isTypeLiteralNode(member)) {
-        const parsed = yield* parseTaggedVariant(member.members, sourceFile);
+        const parsed = yield* parseTaggedVariant(member.members, sourceFile, undefined, options);
         if (Option.isNone(parsed)) {
           allTaggedObjects = false;
           break;
@@ -52,7 +53,12 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
           allTaggedObjects = false;
           break;
         }
-        const parsed = yield* parseTaggedVariant(iface.members, sourceFile, iface.heritageClauses);
+        const parsed = yield* parseTaggedVariant(
+          iface.members,
+          sourceFile,
+          iface.heritageClauses,
+          options,
+        );
         if (Option.isNone(parsed)) {
           allTaggedObjects = false;
           break;
@@ -75,7 +81,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
   }
 
   if (ts.isTypeLiteralNode(stmt.type)) {
-    const parsed = yield* parseTaggedVariant(stmt.type.members, sourceFile);
+    const parsed = yield* parseTaggedVariant(stmt.type.members, sourceFile, undefined, options);
     if (Option.isSome(parsed)) {
       unions.set(name, {
         typeName: name,
@@ -84,7 +90,7 @@ export const collectTypeAlias = Effect.fnUntraced(function* (
       });
       return;
     }
-    const fields = yield* parseStructMembers(stmt.type.members, sourceFile);
+    const fields = yield* parseStructMembers(stmt.type.members, sourceFile, options);
     structs.set(name, {
       typeName: name,
       ...(typeParams && typeParams.length > 0 ? { typeParams } : {}),
@@ -99,8 +105,9 @@ export const collectInterface = Effect.fnUntraced(function* (
   sourceFile: ts.SourceFile,
   structs: Map<string, StructInfo>,
   checker?: ts.TypeChecker,
+  options?: TypeLoweringOptions,
 ): Effect.fn.Return<void, UnsupportedSyntaxError> {
-  const own = yield* parseStructMembers(stmt.members, sourceFile);
+  const own = yield* parseStructMembers(stmt.members, sourceFile, options);
   const fields: Array<VariantField> = [];
   let hasFunctionField = own.hasFunctionField;
   const seen = new Set(own.fields.map((f) => f.name));
@@ -141,6 +148,7 @@ const parseTaggedVariant = Effect.fnUntraced(function* (
   members: ts.NodeArray<ts.TypeElement>,
   sourceFile: ts.SourceFile,
   heritageClauses?: ts.NodeArray<ts.HeritageClause>,
+  options?: TypeLoweringOptions,
 ): Effect.fn.Return<Option.Option<UnionVariant>, UnsupportedSyntaxError> {
   let tag: string | undefined;
   const fields: Array<VariantField> = [];
@@ -174,7 +182,7 @@ const parseTaggedVariant = Effect.fnUntraced(function* (
     } else {
       fields.push({
         name: propName,
-        leanType: yield* typeNodeToLean(member.type, sourceFile),
+        leanType: yield* typeNodeToLean(member.type, sourceFile, options),
       });
     }
   }
@@ -185,6 +193,7 @@ const parseTaggedVariant = Effect.fnUntraced(function* (
 const parseStructMembers = Effect.fnUntraced(function* (
   members: ts.NodeArray<ts.TypeElement>,
   sourceFile: ts.SourceFile,
+  options?: TypeLoweringOptions,
 ): Effect.fn.Return<
   { fields: Array<VariantField>; hasFunctionField: boolean },
   UnsupportedSyntaxError
@@ -199,7 +208,7 @@ const parseStructMembers = Effect.fnUntraced(function* (
     if (ts.isFunctionTypeNode(member.type)) {
       hasFunctionField = true;
     }
-    const baseLean = yield* typeNodeToLean(member.type, sourceFile);
+    const baseLean = yield* typeNodeToLean(member.type, sourceFile, options);
     fields.push({
       name: propName,
       leanType: member.questionToken ? `Option ${wrapIfCompound(baseLean)}` : baseLean,
@@ -427,12 +436,16 @@ export function typeNodeToLean(
         const err = node.typeArguments?.[1];
         const okLean = ok ? wrapIfCompound(yield* typeNodeToLean(ok, sourceFile)) : "Unit";
         const errLean = err ? wrapIfCompound(yield* typeNodeToLean(err, sourceFile)) : "Empty";
-        return `EffectLean.Generated.Result.Result ${okLean} ${errLean}`;
+        return `FelsenEffect.Generated.Result.Result ${okLean} ${errLean}`;
       }
       if (name === "Predicate.Predicate" || name === "Predicate") {
         const elem = node.typeArguments?.[0];
         const elemLean = elem ? wrapIfCompound(yield* typeNodeToLean(elem, sourceFile)) : "Unit";
         return `(${elemLean} → Bool)`;
+      }
+      if (name === "Brand.Branded" || name === "Branded") {
+        const inner = node.typeArguments?.[0];
+        return inner ? yield* typeNodeToLean(inner, sourceFile, options) : "Unit";
       }
       if (name === "LazyArg") {
         const elem = node.typeArguments?.[0];
@@ -446,7 +459,7 @@ export function typeNodeToLean(
       }
       if (name === "Cause.Cause") {
         const elem = node.typeArguments?.[0];
-        const target = sourceFile.fileName.endsWith("Exit.ts") ? "EffectLean.Core.Cause" : "Cause";
+        const target = sourceFile.fileName.endsWith("Exit.ts") ? "FelsenEffect.Core.Cause" : "Cause";
         return elem
           ? `${target} ${wrapIfCompound(yield* typeNodeToLean(elem, sourceFile))}`
           : `${target} Empty`;

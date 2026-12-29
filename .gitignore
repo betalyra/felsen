@@ -1,6 +1,5 @@
 node_modules/
 .lake/
-.effect-lean/
-.tslean/
+.felsen/
 dist/
 *.tsbuildinfo

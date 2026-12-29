@@ -11,16 +11,16 @@ export interface LoweringDialect {
 
 export const vanillaDialect: LoweringDialect = {
   id: "vanilla",
-  preludeModule: "TsLean.Prelude",
-  preludeNamespace: "TsLean",
-  defaultOutDir: ".tslean/Generated",
+  preludeModule: "Felsen.Prelude",
+  preludeNamespace: "Felsen",
+  defaultOutDir: ".felsen/Generated",
 };
 
 export const effectDialectPreset: LoweringDialect = {
   id: "effect",
-  preludeModule: "EffectLean.Prelude",
-  preludeNamespace: "EffectLean",
-  defaultOutDir: ".effect-lean/Generated",
+  preludeModule: "FelsenEffect.Prelude",
+  preludeNamespace: "FelsenEffect",
+  defaultOutDir: ".felsen/Generated",
 };
 
 export function getDialectPreset(dialect: DialectId): LoweringDialect {

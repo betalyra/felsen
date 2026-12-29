@@ -1,9 +1,9 @@
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: crdt.ts -/
 namespace Generated.Crdt
 
-open TsLean
+open Felsen
 
 structure LWWRegister where
   value : Int

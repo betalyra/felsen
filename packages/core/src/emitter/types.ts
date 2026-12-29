@@ -27,9 +27,9 @@ export interface LoweringPlugin {
 export interface EmitOptions {
   /** Root namespace prefix for generated Lean modules (default: "Generated") */
   readonly modulePrefix?: string;
-  /** Lean prelude module to import (default: "EffectLean.Prelude") */
+  /** Lean prelude module to import (default: "FelsenEffect.Prelude") */
   readonly preludeModule?: string;
-  /** Lean namespace opened from the prelude (default: "EffectLean") */
+  /** Lean namespace opened from the prelude (default: "FelsenEffect") */
   readonly preludeNamespace?: string;
   /** Optional allowlist of exported symbol names to emit (selective extraction). */
   readonly symbols?: ReadonlySet<string>;

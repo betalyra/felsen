@@ -21,7 +21,7 @@ function makeProgramFromCode(code: string): { sourceFile: ts.SourceFile; checker
   return { sourceFile: program.getSourceFile(fileName)!, checker: program.getTypeChecker() };
 }
 
-describe("@tslean/effect pluggable Core lowering & lint plugins", () => {
+describe("@felsen/effect pluggable Core lowering & lint plugins", () => {
   it("allowlists Fiber, Ref, Scope, STM, Stream imports via effectCoreLintPlugin", () => {
     const code = `
       import { Ref, Scope, STM, Stream } from "effect";
@@ -41,7 +41,7 @@ describe("@tslean/effect pluggable Core lowering & lint plugins", () => {
     expect(pluginDiags).toEqual([]);
   });
 
-  it("lowers concurrent/scoped/STM/Stream TS calls directly into EffectLean.Core ASTs", () => {
+  it("lowers concurrent/scoped/STM/Stream TS calls directly into FelsenEffect.Core ASTs", () => {
     const code = `
       declare const Scope: { addFinalizer(s: string, fin: string): string; close(s: string): string };
       declare const Ref: { get(r: string): bigint; set(r: string, v: bigint): string };
@@ -70,15 +70,15 @@ describe("@tslean/effect pluggable Core lowering & lint plugins", () => {
       withEffectCoreDialect(),
     );
 
-    expect(lean).toContain("import EffectLean");
-    expect(lean).toContain("EffectLean.Core.Scope.addFinalizer");
-    expect(lean).toContain("EffectLean.Core.Scope.close");
-    expect(lean).toContain("EffectLean.Core.Stream.fromList");
-    expect(lean).toContain("EffectLean.Core.Stream.take");
-    expect(lean).toContain("EffectLean.Core.Stream.runCollect");
-    expect(lean).toContain("EffectLean.Core.Instr.fork");
-    expect(lean).toContain("EffectLean.Core.Ref.get");
-    expect(lean).toContain("EffectLean.Core.STM.writeTRef");
+    expect(lean).toContain("import FelsenEffect");
+    expect(lean).toContain("FelsenEffect.Core.Scope.addFinalizer");
+    expect(lean).toContain("FelsenEffect.Core.Scope.close");
+    expect(lean).toContain("FelsenEffect.Core.Stream.fromList");
+    expect(lean).toContain("FelsenEffect.Core.Stream.take");
+    expect(lean).toContain("FelsenEffect.Core.Stream.runCollect");
+    expect(lean).toContain("FelsenEffect.Core.Instr.fork");
+    expect(lean).toContain("FelsenEffect.Core.Ref.get");
+    expect(lean).toContain("FelsenEffect.Core.STM.writeTRef");
     expect(effectCoreLoweringPlugin.name).toBe("effect-core");
   });
 
@@ -102,7 +102,7 @@ describe("@tslean/effect pluggable Core lowering & lint plugins", () => {
     expect(effectDiags).toEqual([]);
   });
 
-  it("allows and lowers Data.TaggedError classes via @tslean/effect plugins while keeping vanilla dialect strict", () => {
+  it("allows and lowers Data.TaggedError classes via @felsen/effect plugins while keeping vanilla dialect strict", () => {
     const code = `
       import { Data } from "effect";
 

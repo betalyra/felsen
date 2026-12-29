@@ -3,12 +3,12 @@
  "packages":
  [{"type": "path",
    "scope": "",
-   "name": "TsLean",
+   "name": "Felsen",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "../../core/lean",
    "copy": false,
    "configFile": "lakefile.toml"}],
- "name": "EffectLean",
+ "name": "FelsenEffect",
  "lakeDir": ".lake",
  "fixedToolchain": false}

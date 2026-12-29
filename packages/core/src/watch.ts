@@ -3,6 +3,7 @@ import path from "node:path";
 import process from "node:process";
 import { Effect } from "effect";
 import ts from "typescript";
+import { parseLeanProofFailure } from "./counterexample.js";
 import { type DialectId, resolveDialectEmitOptions } from "./dialect.js";
 import { type FeatureId } from "./features.js";
 import { LakeLspClient } from "./lsp-client.js";
@@ -22,7 +23,7 @@ export interface WatchOptions {
 }
 
 /**
- * Standalone `effect-lean watch` mode (zero Vite dependency):
+ * Standalone `felsen watch` mode (zero Vite dependency):
  * Watches `src/verified/` for `.ts` and `.lean` edits, runs incremental
  * `ts.Program` lint + emit (~10ms), and verifies proofs via persistent `lake serve` (~200ms).
  */
@@ -49,9 +50,9 @@ export async function startWatchMode(opts: WatchOptions): Promise<void> {
   let oldProgram: ts.Program | undefined;
   const lsp = new LakeLspClient(lakeCwd);
 
-  process.stdout.write(`[effect-lean watch] Starting persistent lake serve in ${lakeCwd}...\n`);
+  process.stdout.write(`[felsen watch] Starting persistent lake serve in ${lakeCwd}...\n`);
   await lsp.start();
-  process.stdout.write(`[effect-lean watch] Watching ${path.relative(opts.cwd, verifiedDir)} (Ctrl+C to stop)\n`);
+  process.stdout.write(`[felsen watch] Watching ${path.relative(opts.cwd, verifiedDir)} (Ctrl+C to stop)\n`);
 
   const handleFile = async (fileName: string): Promise<void> => {
     const resolved = path.join(verifiedDir, fileName);
@@ -85,23 +86,28 @@ export async function startWatchMode(opts: WatchOptions): Promise<void> {
       );
 
       if (!emitOutcome.ok) {
-        process.stderr.write(`[effect-lean watch] Error (${emitOutcome.err._tag})\n`);
+        process.stderr.write(`[felsen watch] Error (${emitOutcome.err._tag})\n`);
         return;
       }
 
       if (emitOutcome.res.changed) {
         const emitMs = Math.round(performance.now() - t0);
         process.stdout.write(
-          `[effect-lean watch] Emitted ${emitOutcome.res.moduleName} (${emitMs}ms)\n`,
+          `[felsen watch] Emitted ${emitOutcome.res.moduleName} (${emitMs}ms)\n`,
         );
         const check = await lsp.checkFile(emitOutcome.res.leanFile, emitOutcome.res.content);
         if (check.ok) {
           process.stdout.write(
-            `[effect-lean watch] ✓ ${path.basename(emitOutcome.res.leanFile)} verified (${check.elapsedMs}ms)\n`,
+            `[felsen watch] ✓ ${path.basename(emitOutcome.res.leanFile)} verified (${check.elapsedMs}ms)\n`,
           );
         } else {
+          const parsed = parseLeanProofFailure(check.output);
+          const goalSummary = parsed
+            .filter((d) => d.goal !== undefined)
+            .map((d) => `  line ${d.line}: unsolved goal ⊢ ${d.goal}`)
+            .join("\n");
           process.stderr.write(
-            `[effect-lean watch] ✗ ${path.basename(emitOutcome.res.leanFile)} failed (${check.elapsedMs}ms):\n${check.output}\n`,
+            `[felsen watch] ✗ ${path.basename(emitOutcome.res.leanFile)} failed (${check.elapsedMs}ms):\n${check.output}${goalSummary ? `\n[felsen watch] Failing goal(s):\n${goalSummary}\n` : "\n"}`,
           );
         }
       }
@@ -110,11 +116,11 @@ export async function startWatchMode(opts: WatchOptions): Promise<void> {
       const check = await lsp.checkFile(resolved, content);
       if (check.ok) {
         process.stdout.write(
-          `[effect-lean watch] ✓ ${path.basename(resolved)} verified (${check.elapsedMs}ms)\n`,
+          `[felsen watch] ✓ ${path.basename(resolved)} verified (${check.elapsedMs}ms)\n`,
         );
       } else {
         process.stderr.write(
-          `[effect-lean watch] ✗ ${path.basename(resolved)} failed (${check.elapsedMs}ms):\n${check.output}\n`,
+          `[felsen watch] ✗ ${path.basename(resolved)} failed (${check.elapsedMs}ms):\n${check.output}\n`,
         );
       }
     }

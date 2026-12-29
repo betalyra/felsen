@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "lint:verified": "effect-lean lint",
-    "ts2lean": "effect-lean emit",
+    "lint:verified": "felsen lint",
+    "ts2lean": "felsen emit",
     "typecheck": "tsc --noEmit",
     "lean:build": "lake build",
     "test": "vitest run",
@@ -16,9 +16,9 @@
     "effect": "^4.2.2"
   },
   "devDependencies": {
-    "@tslean/cli": "workspace:*",
-    "@tslean/effect": "workspace:*",
-    "@tslean/vite": "workspace:*",
+    "@felsen/cli": "workspace:*",
+    "@felsen/effect": "workspace:*",
+    "@felsen/vite": "workspace:*",
     "@types/node": "^22.0.0",
     "typescript": "^5.9.3",
     "vite": "^6.0.0",

@@ -1,9 +1,9 @@
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: pricing.ts -/
 namespace Generated.Pricing
 
-open TsLean
+open Felsen
 
 inductive Discount where
   | None

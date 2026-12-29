@@ -1,5 +1,5 @@
 /**
- * Dogfooding `@tslean/*` on `@effect/cluster` shard allocation & routing invariants.
+ * Dogfooding `@felsen/*` on `@effect/cluster` shard allocation & routing invariants.
  */
 
 export interface ShardAssignment {

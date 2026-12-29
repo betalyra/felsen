@@ -13,7 +13,7 @@
    "configFile": "lakefile.lean"},
   {"type": "path",
    "scope": "",
-   "name": "TsLean",
+   "name": "Felsen",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "../lean",
@@ -109,6 +109,6 @@
    "inputRev": "v4.37.0",
    "inherited": true,
    "configFile": "lakefile.toml"}],
- "name": "TsLeanFloat",
+ "name": "FelsenFloat",
  "lakeDir": ".lake",
  "fixedToolchain": false}

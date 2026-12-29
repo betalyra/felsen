@@ -1,9 +1,19 @@
 export { typeNodeToLean } from "./emitter/type-lowering.js";
 export { leanIdent, propertyNameText } from "./emitter/types.js";
 export {
+  DEFAULT_LEAN_TOOLCHAIN,
+  loadFelsenConfig,
+  renderInitLakefileToml,
+  FELSEN_CONFIG_FILENAME,
+  type FelsenConfig,
+} from "./config.js";
+export {
   type CounterexampleOptions,
   type CounterexampleResult,
   findCounterexample,
+  formatCounterexampleDiagnostic,
+  type LeanFailureDiagnostic,
+  parseLeanProofFailure,
 } from "./counterexample.js";
 export {
   type DifferentialMismatch,

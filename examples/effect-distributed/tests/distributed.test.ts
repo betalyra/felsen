@@ -1,4 +1,4 @@
-import { findCounterexample } from "@tslean/core";
+import { findCounterexample } from "@felsen/core";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {

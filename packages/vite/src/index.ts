@@ -20,7 +20,7 @@ import {
   type TsConfigNotFoundError,
   type TsConfigParseError,
   type UnsupportedSyntaxError,
-} from "@tslean/core";
+} from "@felsen/core";
 
 export interface LakeRunResult {
   readonly ok: boolean;
@@ -34,12 +34,12 @@ export type LakeRunner = (
   signal?: AbortSignal,
 ) => Promise<LakeRunResult>;
 
-export interface EffectLeanViteOptions {
-  /** Dialect preset ("vanilla" for pure TS / TsLean.Prelude, "effect" for Effect-TS / EffectLean.Prelude) */
+export interface FelsenViteOptions {
+  /** Dialect preset ("vanilla" for pure TS / Felsen.Prelude, "effect" for Effect-TS / FelsenEffect.Prelude) */
   readonly dialect?: DialectId;
   /** Directory containing verifiable TS modules & collocated proofs (default: "src/verified") */
   readonly verifiedDir?: string;
-  /** Output directory for auto-generated Lean modules (default: ".effect-lean/Generated") */
+  /** Output directory for auto-generated Lean modules (default: ".felsen/Generated") */
   readonly outDir?: string;
   /** Lean namespace prefix for generated modules (default: "Generated") */
   readonly modulePrefix?: string;
@@ -214,19 +214,19 @@ function formatDiagnostics(root: string, diagnostics: ReadonlyArray<LintDiagnost
 function formatSyncError(root: string, err: SyncError): string {
   switch (err._tag) {
     case "TsConfigNotFoundError":
-      return `[effect-lean] Could not find ${err.tsconfigName} from ${err.cwd}`;
+      return `[felsen] Could not find ${err.tsconfigName} from ${err.cwd}`;
     case "TsConfigParseError":
-      return `[effect-lean] Failed to parse ${err.configPath}: ${err.message}`;
+      return `[felsen] Failed to parse ${err.configPath}: ${err.message}`;
     case "SubsetViolationError":
-      return `[effect-lean] Verifiable subset lint failed:\n${formatDiagnostics(root, err.diagnostics)}`;
+      return `[felsen] Verifiable subset lint failed:\n${formatDiagnostics(root, err.diagnostics)}`;
     case "UnsupportedSyntaxError":
-      return `[effect-lean] ${path.relative(root, err.file)}:${err.line}:${err.column} Unsupported ${err.construct}: ${err.snippet}`;
+      return `[felsen] ${path.relative(root, err.file)}:${err.line}:${err.column} Unsupported ${err.construct}: ${err.snippet}`;
     case "FileSystemError":
-      return `[effect-lean] Filesystem ${err.operation} error at ${err.path}: ${err.message}`;
+      return `[felsen] Filesystem ${err.operation} error at ${err.path}: ${err.message}`;
   }
 }
 
-export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike {
+export function effectLean(options: FelsenViteOptions = {}): VitePluginLike {
   const dialect = options.dialect ?? "effect";
   const preset = getDialectPreset(dialect);
   const verifiedRel = options.verifiedDir ?? "src/verified";
@@ -286,16 +286,16 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
       const effectiveTargets = targets ?? options.lakeTargets;
       const targetLabel =
         effectiveTargets && effectiveTargets.length > 0 ? ` ${effectiveTargets.join(" ")}` : "";
-      logger.info(`[effect-lean] Running lake build${targetLabel}...`);
+      logger.info(`[felsen] Running lake build${targetLabel}...`);
 
       const res = await lakeRunner(lakeCwd, effectiveTargets, controller.signal);
       if (res.aborted) return;
 
       const elapsedMs = Math.round(performance.now() - startedAt);
       if (res.ok) {
-        logger.info(`[effect-lean] Lean proofs verified${targetLabel} (${elapsedMs}ms).`);
+        logger.info(`[felsen] Lean proofs verified${targetLabel} (${elapsedMs}ms).`);
       } else {
-        const msg = `[effect-lean] Lean proof check failed (${elapsedMs}ms):\n${res.output}`;
+        const msg = `[felsen] Lean proof check failed (${elapsedMs}ms):\n${res.output}`;
         reportError(msg);
         if (throwOnFailure) {
           throw new Error(msg);
@@ -320,14 +320,14 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
     const label = path.basename(leanFile);
     const res = await lspClient.checkFile(leanFile, content);
     if (res.ok) {
-      logger.info(`[effect-lean] LSP verified ${label} (${res.elapsedMs}ms).`);
+      logger.info(`[felsen] LSP verified ${label} (${res.elapsedMs}ms).`);
     } else {
-      const msg = `[effect-lean] Lean proof check failed in ${label} (${res.elapsedMs}ms):\n${res.output}`;
+      const msg = `[felsen] Lean proof check failed in ${label} (${res.elapsedMs}ms):\n${res.output}`;
       reportError(msg);
     }
   }
 
-  const syncTypeScriptEffect = Effect.fn("effect-lean.vite.syncTypeScript")(function* (opts: {
+  const syncTypeScriptEffect = Effect.fn("felsen.vite.syncTypeScript")(function* (opts: {
     readonly forceLake: boolean;
     readonly changedFile?: string;
   }): Effect.fn.Return<
@@ -365,7 +365,7 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
 
       if (emitted.changed) {
         const elapsedMs = Math.round(performance.now() - startedAt);
-        logger.info(`[effect-lean] Emitted ${emitted.moduleName} (${elapsedMs}ms)`);
+        logger.info(`[felsen] Emitted ${emitted.moduleName} (${elapsedMs}ms)`);
       }
 
       return {
@@ -383,7 +383,7 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
     if (changed.length > 0) {
       const elapsedMs = Math.round(performance.now() - startedAt);
       logger.info(
-        `[effect-lean] Emitted ${changed.length} Lean module(s) in ${elapsedMs}ms: ${changed.map((c) => c.moduleName).join(", ")}`,
+        `[felsen] Emitted ${changed.length} Lean module(s) in ${elapsedMs}ms: ${changed.map((c) => c.moduleName).join(", ")}`,
       );
     }
 
@@ -427,7 +427,7 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
   }
 
   return {
-    name: "effect-lean",
+    name: "felsen",
 
     configResolved(config) {
       root = config.root;
@@ -483,7 +483,7 @@ export function effectLean(options: EffectLeanViteOptions = {}): VitePluginLike 
   };
 }
 
-export const tsLean = (options: EffectLeanViteOptions = {}): VitePluginLike =>
+export const tsLean = (options: FelsenViteOptions = {}): VitePluginLike =>
   effectLean({ dialect: "vanilla", ...options });
 
 export default effectLean;

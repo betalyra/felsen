@@ -1,5 +1,5 @@
 /**
- * Dogfooding `@tslean/*` on `@effect-uai/core`'s `HistoryCheck` module
+ * Dogfooding `@felsen/*` on `@effect-uai/core`'s `HistoryCheck` module
  * (`/Users/janschulte/code/effect-uai/packages/core/src/tool/HistoryCheck.ts`).
  *
  * LLM providers reject requests when a `ToolCall` (`function_call`) has no

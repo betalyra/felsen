@@ -65,7 +65,7 @@ const SemaphoreOpSchema = Schema.Union([
   Schema.TaggedStruct("Release", { n: SmallNat }),
 ]);
 
-describe("Differential Conformance: real effect@4.2.2 runtime vs Lean 4 EffectLean.Core", () => {
+describe("Differential Conformance: real effect@4.2.2 runtime vs Lean 4 FelsenEffect.Core", () => {
   it("Scope.addFinalizer & Scope.close match Lean Core across 100 random traces", async () => {
     // @effect-diagnostics-next-line unstableApiUsage:off
     const arb = Arbitrary.schema(Schema.Array(ScopeOpSchema));

@@ -1,12 +1,11 @@
 {
-  "name": "@tslean/cli",
+  "name": "@felsen/cli",
   "version": "0.1.0",
   "type": "module",
-  "description": "CLI for tslean and effect-lean (lint, emit, scaffold, oracle, check-proofs, watch)",
+  "description": "Felsen CLI — formal verification for TypeScript and Effect-TS via Lean 4",
   "main": "./dist/cli.js",
   "bin": {
-    "tslean": "./dist/cli.js",
-    "effect-lean": "./dist/cli.js"
+    "felsen": "./dist/cli.js"
   },
   "files": [
     "dist"
@@ -16,8 +15,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@tslean/core": "workspace:*",
-    "@tslean/effect": "workspace:*",
+    "@felsen/core": "workspace:*",
+    "@felsen/effect": "workspace:*",
     "effect": "^4.2.2",
     "typescript": "^5.9.3"
   },

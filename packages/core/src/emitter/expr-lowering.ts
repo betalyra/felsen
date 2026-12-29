@@ -207,19 +207,25 @@ export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
   rawName: string,
   fn: ts.ArrowFunction | ts.FunctionExpression,
   baseCtx: EmitContext,
+  fallbackSignature?: {
+    readonly returnType?: ts.TypeNode;
+    readonly typeParameters?: ts.NodeArray<ts.TypeParameterDeclaration>;
+  },
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
   const name = leanIdent(rawName);
-  const tparamsStr = formatTypeParams(fn.typeParameters);
+  const effectiveTparams = fn.typeParameters ?? fallbackSignature?.typeParameters;
+  const effectiveRetType = fn.type ?? fallbackSignature?.returnType;
+  const tparamsStr = formatTypeParams(effectiveTparams);
   const typeOpts = resolveTypeLoweringOptions(baseCtx.plugins);
   const paramsStr = yield* formatParams(fn.parameters, baseCtx.sourceFile, typeOpts);
-  const ret = yield* parseReturnType(fn.type, baseCtx.sourceFile, typeOpts);
+  const ret = yield* parseReturnType(effectiveRetType, baseCtx.sourceFile, typeOpts);
 
   // If return type unified `E | E2` -> `E` or `A | B` -> `A`, keep the second type parameter unified
-  const retText = fn.type ? fn.type.getText(baseCtx.sourceFile) : "";
+  const retText = effectiveRetType ? effectiveRetType.getText(baseCtx.sourceFile) : "";
   const hasUnionErrorCollapse =
-    retText.includes("E | E2") && fn.typeParameters?.some((tp) => tp.name.text === "E2");
+    retText.includes("E | E2") && effectiveTparams?.some((tp) => tp.name.text === "E2");
   const hasUnionABCollapse =
-    retText.includes("A | B") && fn.typeParameters?.some((tp) => tp.name.text === "B");
+    retText.includes("A | B") && effectiveTparams?.some((tp) => tp.name.text === "B");
 
   const collapsedParams = new Set<string>([
     ...(hasUnionErrorCollapse ? ["E2"] : []),
@@ -229,7 +235,7 @@ export const emitArrowOrFnExpr = Effect.fnUntraced(function* (
     collapsedParams.size > 0
       ? formatTypeParams(
           ts.factory.createNodeArray(
-            fn.typeParameters!.filter((tp) => !collapsedParams.has(tp.name.text)),
+            effectiveTparams!.filter((tp) => !collapsedParams.has(tp.name.text)),
           ),
         )
       : tparamsStr;
@@ -423,12 +429,56 @@ const emitSwitch = Effect.fnUntraced(function* (
   stmt: ts.SwitchStatement,
   ctx: EmitContext,
 ): Effect.fn.Return<string, UnsupportedSyntaxError> {
-  if (!ts.isPropertyAccessExpression(stmt.expression) || stmt.expression.name.text !== "_tag") {
-    return yield* unsupported(
-      ctx.sourceFile,
-      stmt.expression,
-      "switch expression (only `switch (x._tag)` is supported)",
+  const isTagSwitch =
+    ts.isPropertyAccessExpression(stmt.expression) && stmt.expression.name.text === "_tag";
+
+  if (!isTagSwitch) {
+    const scrutineeLean = yield* emitExpr(stmt.expression, ctx);
+    const clauses = stmt.caseBlock.clauses;
+    const arms = yield* Effect.forEach(
+      clauses.map((c, idx) => ({ clause: c, idx })),
+      ({ clause, idx }) =>
+        Effect.gen(function* () {
+          let bodyStmts = clause.statements.filter((s) => !ts.isBreakStatement(s));
+          if (bodyStmts.length === 0) {
+            for (let j = idx + 1; j < clauses.length; j += 1) {
+              const nextStmts = clauses[j]!.statements.filter((s) => !ts.isBreakStatement(s));
+              if (nextStmts.length > 0) {
+                bodyStmts = nextStmts;
+                break;
+              }
+            }
+          }
+          if (!ts.isCaseClause(clause)) {
+            const body = yield* emitBlock(bodyStmts, ctx);
+            return `| _ =>\n${indent(body, 2)}`;
+          }
+          const patExpr = clause.expression;
+          let pattern: string;
+          if (ts.isStringLiteral(patExpr) || ts.isNoSubstitutionTemplateLiteral(patExpr)) {
+            pattern = JSON.stringify(patExpr.text);
+          } else if (ts.isBigIntLiteral(patExpr)) {
+            pattern = patExpr.text.replace(/n$/, "");
+          } else if (ts.isNumericLiteral(patExpr)) {
+            pattern = patExpr.text;
+          } else if (
+            ts.isPrefixUnaryExpression(patExpr) &&
+            patExpr.operator === ts.SyntaxKind.MinusToken &&
+            (ts.isBigIntLiteral(patExpr.operand) || ts.isNumericLiteral(patExpr.operand))
+          ) {
+            pattern = `-${patExpr.operand.text.replace(/n$/, "")}`;
+          } else {
+            return yield* unsupported(
+              ctx.sourceFile,
+              patExpr,
+              "switch case (must be a string, bigint, or numeric literal)",
+            );
+          }
+          const body = yield* emitBlock(bodyStmts, ctx);
+          return `| ${pattern} =>\n${indent(body, 2)}`;
+        }),
     );
+    return `match ${scrutineeLean} with\n${arms.join("\n")}`;
   }
 
   const scrutineeExpr = stmt.expression.expression;
@@ -881,7 +931,17 @@ export function emitExpr(
       return bvWidth !== undefined ? `(${rawNum}#${bvWidth})` : `(${rawNum} : Int)`;
     }
     if (ts.isNumericLiteral(expr)) {
-      const numType = resolveTypeLoweringOptions(ctx.plugins)?.numberType ?? "Int";
+      const parent = expr.parent;
+      const isIntLengthOrSizeCompare =
+        parent !== undefined &&
+        ts.isBinaryExpression(parent) &&
+        ((ts.isPropertyAccessExpression(parent.left) &&
+          (parent.left.name.text === "length" || parent.left.name.text === "size")) ||
+          (ts.isPropertyAccessExpression(parent.right) &&
+            (parent.right.name.text === "length" || parent.right.name.text === "size")));
+      const numType = isIntLengthOrSizeCompare
+        ? "Int"
+        : (resolveTypeLoweringOptions(ctx.plugins)?.numberType ?? "Int");
       return `(${expr.text} : ${numType})`;
     }
     if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
@@ -894,6 +954,28 @@ export function emitExpr(
     }
     if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
       return JSON.stringify(expr.text);
+    }
+    if (ts.isTemplateExpression(expr)) {
+      const parts: Array<string> = [];
+      if (expr.head.text.length > 0) {
+        parts.push(JSON.stringify(expr.head.text));
+      }
+      for (const span of expr.templateSpans) {
+        const spanLean = yield* emitExpr(span.expression, ctx);
+        const spanType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(span.expression));
+        const asStr =
+          spanType === "string" ||
+          ts.isStringLiteral(span.expression) ||
+          ts.isNoSubstitutionTemplateLiteral(span.expression)
+            ? spanLean
+            : `(toString ${wrapArg(spanLean)})`;
+        parts.push(asStr);
+        if (span.literal.text.length > 0) {
+          parts.push(JSON.stringify(span.literal.text));
+        }
+      }
+      if (parts.length === 0) return '""';
+      return parts.length === 1 ? parts[0]! : `(${parts.join(" ++ ")})`;
     }
     if (ts.isIdentifier(expr)) {
       if (expr.text === "bigint0") return "(0 : Int)";
@@ -911,6 +993,17 @@ export function emitExpr(
       const prop = expr.name.text;
       if (expr.questionDotToken) {
         return `(${target}.map (fun __o => __o.${leanIdent(prop)}))`;
+      }
+      if (prop === "size") {
+        const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(expr.expression));
+        if (
+          recvType.startsWith("Map<") ||
+          recvType.startsWith("ReadonlyMap<") ||
+          recvType.startsWith("Set<") ||
+          recvType.startsWith("ReadonlySet<")
+        ) {
+          return `(Int.ofNat ${target}.size)`;
+        }
       }
       return prop === "length" ? `(Int.ofNat ${target}.length)` : `${target}.${leanIdent(prop)}`;
     }
@@ -1008,6 +1101,54 @@ export function emitExpr(
         const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         return `(${recvLean}.contains ${argLean})`;
       }
+      if (method === "delete" && expr.arguments.length === 1) {
+        const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
+        if (
+          recvType.startsWith("Map<") ||
+          recvType.startsWith("ReadonlyMap<") ||
+          recvType.startsWith("Set<") ||
+          recvType.startsWith("ReadonlySet<")
+        ) {
+          const recvLean = yield* emitExpr(recv, ctx);
+          const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+          return `(${recvLean}.erase ${argLean})`;
+        }
+      }
+      if (
+        (method === "startsWith" || method === "endsWith") &&
+        expr.arguments.length === 1 &&
+        ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string"
+      ) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        return `(${recvLean}.${method} ${argLean})`;
+      }
+      if (
+        method === "trim" &&
+        expr.arguments.length === 0 &&
+        ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string"
+      ) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        return `(${recvLean}.trimAscii.toString)`;
+      }
+      if (
+        (method === "toLowerCase" || method === "toUpperCase") &&
+        expr.arguments.length === 0 &&
+        ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string"
+      ) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const leanMethod = method === "toLowerCase" ? "toLower" : "toUpper";
+        return `(${recvLean}.${leanMethod})`;
+      }
+      if (
+        method === "split" &&
+        expr.arguments.length === 1 &&
+        ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string"
+      ) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        return `(${recvLean}.splitOn ${argLean})`;
+      }
       if (method === "get" && expr.arguments.length === 1) {
         const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
         const isMap =
@@ -1035,6 +1176,27 @@ export function emitExpr(
       ) {
         const leanMethod = method === "every" ? "all" : method === "some" ? "any" : method;
         return `(${yield* emitExpr(recv, ctx)}.${leanMethod} ${yield* emitLambda(expr.arguments[0]!, ctx)})`;
+      }
+      if (method === "find" && expr.arguments.length === 1) {
+        return `(${yield* emitExpr(recv, ctx)}.find? ${yield* emitLambda(expr.arguments[0]!, ctx)})`;
+      }
+      if (method === "flatMap" && expr.arguments.length === 1) {
+        return `(${yield* emitExpr(recv, ctx)}.flatMap ${yield* emitLambda(expr.arguments[0]!, ctx)})`;
+      }
+      if (method === "includes" && expr.arguments.length === 1) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        if (ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string") {
+          return `(if ${argLean} == "" then true else decide ((${recvLean}.splitOn ${argLean}).length > 1))`;
+        }
+        return `(${recvLean}.contains ${argLean})`;
+      }
+      if (method === "concat" && expr.arguments.length === 1) {
+        const argLean = yield* emitExpr(expr.arguments[0]!, ctx);
+        return `(${yield* emitExpr(recv, ctx)} ++ ${argLean})`;
+      }
+      if (method === "reverse" && expr.arguments.length === 0) {
+        return `(${yield* emitExpr(recv, ctx)}.reverse)`;
       }
       if (method === "reduce" && expr.arguments.length === 2) {
         const fnLean = yield* emitLambda(expr.arguments[0]!, ctx);
@@ -1108,6 +1270,14 @@ export function emitExpr(
         return `(${left}.getD ${wrapArg(right)})`;
       }
       if (expr.operatorToken.kind === ts.SyntaxKind.SlashToken) {
+        const numType = resolveTypeLoweringOptions(ctx.plugins)?.numberType;
+        if (
+          numType !== undefined &&
+          (ctx.checker.typeToString(ctx.checker.getTypeAtLocation(expr.left)) === "number" ||
+            ctx.checker.typeToString(ctx.checker.getTypeAtLocation(expr.right)) === "number")
+        ) {
+          return `(${left} / ${right})`;
+        }
         return `(Int.tdiv ${wrapArg(left)} ${wrapArg(right)})`;
       }
       if (expr.operatorToken.kind === ts.SyntaxKind.PercentToken) {

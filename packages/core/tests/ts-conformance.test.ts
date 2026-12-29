@@ -27,8 +27,8 @@ function runTsOracle(lines: ReadonlyArray<string>): ReadonlyArray<string> {
     .map((l) => (l.startsWith("out:") ? l.slice(4) : l));
 }
 
-describe("Differential Conformance: real V8/JS runtime vs Lean 4 TsLean", () => {
-  it("TsLean.BigInt tsDiv & tsMod match V8 BigInt / and % across 200 random signed pairs", () => {
+describe("Differential Conformance: real V8/JS runtime vs Lean 4 Felsen", () => {
+  it("Felsen.BigInt tsDiv & tsMod match V8 BigInt / and % across 200 random signed pairs", () => {
     const numSchema = Schema.Literals([-100, -17, -7, -2, -1, 0, 1, 2, 7, 17, 100]);
     const divSchema = Schema.Literals([-13, -7, -3, -2, -1, 1, 2, 3, 7, 13]);
     const pairSchema = Schema.Struct({ a: numSchema, b: divSchema });
@@ -51,7 +51,7 @@ describe("Differential Conformance: real V8/JS runtime vs Lean 4 TsLean", () => 
     expect(jsOutputs).toEqual(leanOutputs);
   });
 
-  it("TsLean.Array.at_ matches V8 Array.prototype.at across 200 random arrays & signed indices", () => {
+  it("Felsen.Array.at_ matches V8 Array.prototype.at across 200 random arrays & signed indices", () => {
     const elemSchema = Schema.Literals([-5, 0, 3, 42]);
     const idxSchema = Schema.Literals([-6, -3, -2, -1, 0, 1, 2, 5]);
     const caseSchema = Schema.Struct({ xs: Schema.Array(elemSchema), idx: idxSchema });
@@ -73,7 +73,7 @@ describe("Differential Conformance: real V8/JS runtime vs Lean 4 TsLean", () => 
     expect(jsOutputs).toEqual(leanOutputs);
   });
 
-  it("TsLean.Array.slice matches V8 Array.prototype.slice across 200 random arrays & signed bounds", () => {
+  it("Felsen.Array.slice matches V8 Array.prototype.slice across 200 random arrays & signed bounds", () => {
     const elemSchema = Schema.Literals([1, 2, 3, 4, 5]);
     const boundSchema = Schema.Literals([-6, -3, -1, 0, 1, 2, 4, 8]);
     const caseSchema = Schema.Struct({
@@ -96,7 +96,7 @@ describe("Differential Conformance: real V8/JS runtime vs Lean 4 TsLean", () => 
     expect(jsOutputs).toEqual(leanOutputs);
   });
 
-  it("TsLean.Record set/get/remove matches V8 Map across 100 random traces", () => {
+  it("Felsen.Record set/get/remove matches V8 Map across 100 random traces", () => {
     const keySchema = Schema.Literals(["a", "b", "c"]);
     const valSchema = Schema.Literals([-1, 0, 10, 99]);
     const opSchema = Schema.Union([

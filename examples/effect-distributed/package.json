@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "lint:verified": "tslean lint --dialect effect",
-    "ts2lean": "tslean emit --dialect effect",
-    "check:proofs": "tslean check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
+    "lint:verified": "felsen lint --dialect effect",
+    "ts2lean": "felsen emit --dialect effect",
+    "check:proofs": "felsen check-proofs --verified-dir src/verified --lake-dir . --verify-axioms true",
     "typecheck": "tsc --noEmit",
     "lean:build": "lake build",
     "test": "vitest run",
@@ -16,9 +16,9 @@
     "effect": "^4.2.2"
   },
   "devDependencies": {
-    "@tslean/cli": "workspace:*",
-    "@tslean/core": "workspace:*",
-    "@tslean/effect": "workspace:*",
+    "@felsen/cli": "workspace:*",
+    "@felsen/core": "workspace:*",
+    "@felsen/effect": "workspace:*",
     "@types/node": "^22.0.0",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"

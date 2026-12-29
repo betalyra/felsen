@@ -3,7 +3,7 @@
  "packages":
  [{"type": "path",
    "scope": "",
-   "name": "TsLeanFloat",
+   "name": "FelsenFloat",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "../../packages/core/lean-float",
@@ -21,7 +21,7 @@
    "configFile": "lakefile.lean"},
   {"type": "path",
    "scope": "",
-   "name": "TsLean",
+   "name": "Felsen",
    "manifestFile": "lake-manifest.json",
    "inherited": true,
    "dir": "../../packages/core/lean-float/../lean",

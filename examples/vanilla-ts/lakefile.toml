@@ -3,7 +3,7 @@ version = "0.1.0"
 defaultTargets = ["Proofs"]
 
 [[require]]
-name = "TsLean"
+name = "Felsen"
 path = "../../packages/core/lean"
 
 [[lean_lib]]

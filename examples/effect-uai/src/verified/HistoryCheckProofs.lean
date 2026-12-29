@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: history-check.ts -/
 namespace Generated.HistoryCheck
 
-open EffectLean
+open FelsenEffect
 
 inductive HistoryItem where
   | Message (text : String)

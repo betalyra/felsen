@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+import ts from "typescript";
 import type { LoweringPlugin } from "./emitter/types.js";
 import type { LintPlugin } from "./subset-linter.js";
 
@@ -31,8 +33,49 @@ export const floatFeature: FeatureSpec = {
   },
   loweringPlugin: {
     name: "feature-float-lowering",
-    extraImports: ["TsLeanFloat.Prelude"],
+    extraImports: ["FelsenFloat.Prelude"],
     numberType: "FloatLib.Floats.Binary64",
+    lowerCall: (expr, ctx, helpers) =>
+      Effect.gen(function* () {
+        if (!ts.isPropertyAccessExpression(expr.expression)) return undefined;
+        if (!ts.isIdentifier(expr.expression.expression)) return undefined;
+        const receiver = expr.expression.expression.text;
+        const method = expr.expression.name.text;
+
+        if (receiver === "Math") {
+          if (method === "abs" && expr.arguments.length === 1) {
+            const x = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            return `(FelsenFloat.abs ${helpers.wrapArg(x)})`;
+          }
+          if (method === "sqrt" && expr.arguments.length === 1) {
+            const x = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            return `(FelsenFloat.sqrt ${helpers.wrapArg(x)})`;
+          }
+          if (method === "min" && expr.arguments.length === 2) {
+            const a = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            const b = yield* helpers.emitExpr(expr.arguments[1]!, ctx);
+            return `(FelsenFloat.min ${helpers.wrapArg(a)} ${helpers.wrapArg(b)})`;
+          }
+          if (method === "max" && expr.arguments.length === 2) {
+            const a = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            const b = yield* helpers.emitExpr(expr.arguments[1]!, ctx);
+            return `(FelsenFloat.max ${helpers.wrapArg(a)} ${helpers.wrapArg(b)})`;
+          }
+        }
+
+        if (receiver === "Number") {
+          if (method === "isNaN" && expr.arguments.length === 1) {
+            const x = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            return `(FelsenFloat.isNaN ${helpers.wrapArg(x)})`;
+          }
+          if (method === "isFinite" && expr.arguments.length === 1) {
+            const x = yield* helpers.emitExpr(expr.arguments[0]!, ctx);
+            return `(FelsenFloat.isFinite ${helpers.wrapArg(x)})`;
+          }
+        }
+
+        return undefined;
+      }),
   },
 };
 

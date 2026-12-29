@@ -3,7 +3,7 @@ version = "0.1.0"
 defaultTargets = ["Proofs"]
 
 [[require]]
-name = "EffectLean"
+name = "FelsenEffect"
 path = "../../packages/effect/lean"
 
 [[lean_lib]]

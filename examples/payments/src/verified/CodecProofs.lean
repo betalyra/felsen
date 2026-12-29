@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: codec.ts -/
 namespace Generated.Codec
 
-open EffectLean
+open FelsenEffect
 
 /-- Auto-generated Lean codec decoder from Effect `OffsetCentsCodec` -/
 def OffsetCentsCodec_decode (cents : Int) : Int :=

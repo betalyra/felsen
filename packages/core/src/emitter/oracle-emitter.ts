@@ -213,7 +213,7 @@ export const emitOracleForSourceFileEffect = Effect.fn("ts2lean.emitOracle")(fun
   );
 
   return [
-    `-- AUTO-GENERATED ORACLE FROM ${path.basename(sourceFile.fileName)} BY effect-lean oracle — DO NOT EDIT`,
+    `-- AUTO-GENERATED ORACLE FROM ${path.basename(sourceFile.fileName)} BY felsen oracle — DO NOT EDIT`,
     `import ${options.importModule}`,
     ``,
     `open ${options.openNamespace}`,

@@ -1,8 +1,8 @@
-import EffectLean.Runtime
+import FelsenEffect.Runtime
 
 namespace RuntimeProofs
 
-open EffectLean
+open FelsenEffect
 
 /--
 A locked two-phase debit/credit transfer modeled generically over ANY `[EffectRuntime M]`.

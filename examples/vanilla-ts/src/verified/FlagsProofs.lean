@@ -1,10 +1,10 @@
 import Std.Tactic.BVDecide
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: flags.ts -/
 namespace Generated.Flags
 
-open TsLean
+open Felsen
 
 abbrev BitVec32 := Int
 

@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   applyDiscount,
   beyondMaxSafeInteger,
+  boundedDistance,
   clampUnit,
+  euclideanNorm,
+  isValidMeasurement,
   tenthPlusFifth,
 } from "../src/verified/rounding.js";
 
@@ -16,10 +19,15 @@ describe("IEEE-754 binary64 runtime behavior (V8)", () => {
     expect(beyondMaxSafeInteger()).toBe(9007199254740992);
   });
 
-  it("computes bounded discounts and clamps to [0, 1]", () => {
+  it("computes bounded discounts, clamping, norms, and finiteness checks", () => {
     expect(applyDiscount(100, 0.25)).toBe(75);
     expect(clampUnit(-0.5)).toBe(0);
     expect(clampUnit(0.5)).toBe(0.5);
     expect(clampUnit(1.5)).toBe(1);
+    expect(euclideanNorm(3, 4)).toBe(5);
+    expect(boundedDistance(2, 10, 5)).toBe(5);
+    expect(isValidMeasurement(42.5)).toBe(true);
+    expect(isValidMeasurement(Number.NaN)).toBe(false);
+    expect(isValidMeasurement(Number.POSITIVE_INFINITY)).toBe(false);
   });
 });

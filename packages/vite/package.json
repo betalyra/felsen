@@ -1,5 +1,5 @@
 {
-  "name": "@tslean/vite",
+  "name": "@felsen/vite",
   "version": "0.1.0",
   "type": "module",
   "description": "Vite plugin for automatic lint -> ts2lean -> Lake verification with persistent lake serve LSP",
@@ -20,7 +20,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tslean/core": "workspace:*",
+    "@felsen/core": "workspace:*",
     "effect": "^4.2.2",
     "typescript": "^5.9.3"
   },

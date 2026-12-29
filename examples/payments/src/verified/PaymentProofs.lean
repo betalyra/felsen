@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: payment.ts -/
 namespace Generated.Payment
 
-open EffectLean
+open FelsenEffect
 
 /-- Auto-generated Lean boundary precondition from Effect `PositiveAmountSchema` -/
 def PositiveAmountSchemaValid (n : Int) : Prop :=

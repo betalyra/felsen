@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import ts from "typescript";
 import { TsConfigNotFoundError, TsConfigParseError } from "./errors.js";
 
-export const parseTsConfigEffect = Effect.fn("effect-lean.parseTsConfig")(function* (
+export const parseTsConfigEffect = Effect.fn("felsen.parseTsConfig")(function* (
   cwd: string,
   tsconfigName: string,
 ): Effect.fn.Return<ts.ParsedCommandLine, TsConfigNotFoundError | TsConfigParseError> {
@@ -27,7 +27,7 @@ export const parseTsConfigEffect = Effect.fn("effect-lean.parseTsConfig")(functi
   );
 });
 
-export const loadTsProgramEffect = Effect.fn("effect-lean.loadTsProgram")(function* (
+export const loadTsProgramEffect = Effect.fn("felsen.loadTsProgram")(function* (
   cwd: string,
   tsconfigName: string,
 ): Effect.fn.Return<ts.Program, TsConfigNotFoundError | TsConfigParseError> {

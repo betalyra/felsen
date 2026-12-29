@@ -1,6 +1,6 @@
-import TsLean
+import Felsen
 
-open TsLean
+open Felsen
 
 def parseIntList (s : String) : List Int :=
   if s.isEmpty then [] else (s.splitOn ",").filterMap String.toInt?

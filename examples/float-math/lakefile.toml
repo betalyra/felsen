@@ -4,7 +4,7 @@ packagesDir = "../../packages/core/lean-float/.lake/packages"
 defaultTargets = ["Proofs"]
 
 [[require]]
-name = "TsLeanFloat"
+name = "FelsenFloat"
 path = "../../packages/core/lean-float"
 
 [[lean_lib]]

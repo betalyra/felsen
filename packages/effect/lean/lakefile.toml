@@ -1,13 +1,13 @@
-name = "EffectLean"
+name = "FelsenEffect"
 version = "0.1.0"
-defaultTargets = ["EffectLean", "core-oracle"]
+defaultTargets = ["FelsenEffect", "core-oracle"]
 
 [[require]]
-name = "TsLean"
+name = "Felsen"
 path = "../../core/lean"
 
 [[lean_lib]]
-name = "EffectLean"
+name = "FelsenEffect"
 
 [[lean_exe]]
 name = "core-oracle"

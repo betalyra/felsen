@@ -1,9 +1,9 @@
-name = "TsLeanFloat"
+name = "FelsenFloat"
 version = "0.1.0"
-defaultTargets = ["TsLeanFloat"]
+defaultTargets = ["FelsenFloat"]
 
 [[require]]
-name = "TsLean"
+name = "Felsen"
 path = "../lean"
 
 [[require]]
@@ -12,4 +12,4 @@ git = "https://github.com/lean-dojo/FloatLib.git"
 rev = "main"
 
 [[lean_lib]]
-name = "TsLeanFloat"
+name = "FelsenFloat"

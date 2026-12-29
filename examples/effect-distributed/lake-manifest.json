@@ -3,7 +3,7 @@
  "packages":
  [{"type": "path",
    "scope": "",
-   "name": "EffectLean",
+   "name": "FelsenEffect",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "../../packages/effect/lean",
@@ -11,7 +11,7 @@
    "configFile": "lakefile.toml"},
   {"type": "path",
    "scope": "",
-   "name": "TsLean",
+   "name": "Felsen",
    "manifestFile": "lake-manifest.json",
    "inherited": true,
    "dir": "../../packages/effect/lean/../../core/lean",

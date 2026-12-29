@@ -171,7 +171,7 @@ describe("ts2lean emitter", () => {
     const out1 = emitLeanModule(sf, checker, "Generated.Sample");
     const out2 = emitLeanModule(sf, checker, "Generated.Sample");
     expect(out1).toBe(out2);
-    expect(out1).toContain("import EffectLean.Prelude");
+    expect(out1).toContain("import FelsenEffect.Prelude");
     expect(out1).toContain("inductive State where");
     expect(out1).toContain("| Active (count : Int)");
     expect(out1).toContain("def getCount (s : State) : Int :=");
@@ -424,7 +424,7 @@ describe("ts2lean emitter", () => {
 
   it("detects tampered generated blocks and computes theorem coverage", () => {
     const proof = [
-      `import TsLean.Prelude`,
+      `import Felsen.Prelude`,
       `/- BEGIN GENERATED: foo.ts -/`,
       `namespace Generated.Foo`,
       `def add (a b : Int) : Int := a + b`,

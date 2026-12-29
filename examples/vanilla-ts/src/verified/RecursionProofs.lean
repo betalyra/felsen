@@ -1,9 +1,9 @@
-import TsLean.Prelude
+import Felsen.Prelude
 
 /- BEGIN GENERATED: recursion.ts -/
 namespace Generated.Recursion
 
-open TsLean
+open Felsen
 
 def triangularSum (n : Int) : Int :=
   (if (n <= (0 : Int)) then (0 : Int) else (n + (triangularSum (n - (1 : Int)))))

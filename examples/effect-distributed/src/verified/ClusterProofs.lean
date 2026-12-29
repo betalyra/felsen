@@ -1,9 +1,9 @@
-import EffectLean.Prelude
+import FelsenEffect.Prelude
 
 /- BEGIN GENERATED: cluster.ts -/
 namespace Generated.Cluster
 
-open EffectLean
+open FelsenEffect
 
 structure ShardAssignment where
   shardId : Int

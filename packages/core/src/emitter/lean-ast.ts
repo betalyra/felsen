@@ -45,7 +45,7 @@ export function renderLeanNamespaceBlock(block: LeanNamespaceBlock): string {
 export function renderLeanModule(mod: LeanModule): string {
   const uniqueImports = Array.from(new Set(mod.imports.filter((i) => i.length > 0)));
   return [
-    `-- AUTO-GENERATED FROM ${mod.sourceBasename} BY effect-lean — DO NOT EDIT`,
+    `-- AUTO-GENERATED FROM ${mod.sourceBasename} BY felsen — DO NOT EDIT`,
     ...uniqueImports.map((i) => `import ${i}`),
     ``,
     renderLeanNamespaceBlock(mod.body).trimEnd(),

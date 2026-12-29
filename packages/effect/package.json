@@ -1,5 +1,5 @@
 {
-  "name": "@tslean/effect",
+  "name": "@felsen/effect",
   "version": "0.1.0",
   "type": "module",
   "description": "Effect-TS dialect preset and Lean 4 Effect Core formalization (Runtime, Fiber, Cause, Scope, Sync, Concurrency, STM, Schedule, Layer)",
@@ -21,7 +21,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@tslean/core": "workspace:*"
+    "@felsen/core": "workspace:*"
   },
   "peerDependencies": {
     "effect": "^4.0.0"

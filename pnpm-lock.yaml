@@ -30,13 +30,13 @@ importers:
         specifier: ^4.2.2
         version: 4.2.2
     devDependencies:
-      '@tslean/cli':
+      '@felsen/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      '@tslean/core':
+      '@felsen/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@tslean/effect':
+      '@felsen/effect':
         specifier: workspace:*
         version: link:../../packages/effect
       '@types/node':
@@ -55,10 +55,10 @@ importers:
         specifier: ^4.2.2
         version: 4.2.2
     devDependencies:
-      '@tslean/cli':
+      '@felsen/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      '@tslean/effect':
+      '@felsen/effect':
         specifier: workspace:*
         version: link:../../packages/effect
       '@types/node':
@@ -73,7 +73,7 @@ importers:
 
   examples/float-math:
     devDependencies:
-      '@tslean/cli':
+      '@felsen/cli':
         specifier: workspace:*
         version: link:../../packages/cli
       '@types/node':
@@ -92,13 +92,13 @@ importers:
         specifier: ^4.2.2
         version: 4.2.2
     devDependencies:
-      '@tslean/cli':
+      '@felsen/cli':
         specifier: workspace:*
         version: link:../../packages/cli
-      '@tslean/effect':
+      '@felsen/effect':
         specifier: workspace:*
         version: link:../../packages/effect
-      '@tslean/vite':
+      '@felsen/vite':
         specifier: workspace:*
         version: link:../../packages/vite
       '@types/node':
@@ -116,7 +116,7 @@ importers:
 
   examples/vanilla-ts:
     devDependencies:
-      '@tslean/cli':
+      '@felsen/cli':
         specifier: workspace:*
         version: link:../../packages/cli
       '@types/node':
@@ -131,10 +131,10 @@ importers:
 
   packages/cli:
     dependencies:
-      '@tslean/core':
+      '@felsen/core':
         specifier: workspace:*
         version: link:../core
-      '@tslean/effect':
+      '@felsen/effect':
         specifier: workspace:*
         version: link:../effect
       effect:
@@ -166,7 +166,7 @@ importers:
 
   packages/effect:
     dependencies:
-      '@tslean/core':
+      '@felsen/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -185,7 +185,7 @@ importers:
 
   packages/vite:
     dependencies:
-      '@tslean/core':
+      '@felsen/core':
         specifier: workspace:*
         version: link:../core
       effect:

@@ -1,0 +1,6 @@
+{
+  "dialect": "vanilla",
+  "features": ["float"],
+  "verifiedDir": "src/verified",
+  "lakeDir": "."
+}
