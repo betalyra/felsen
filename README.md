@@ -6,6 +6,16 @@ Formal verification for plain, annotation-free TypeScript and [Effect-TS](https:
 
 ---
 
+
+
+https://github.com/user-attachments/assets/0334f286-9a82-4bf8-9fd4-39432073ab5f
+
+
+
+https://github.com/user-attachments/assets/6b09dcd2-108b-4a05-8b61-4c5b6a7fa3c5
+
+
+
 ## Quick Start
 
 **Prerequisites:** Node.js ≥ 22, `pnpm`, and Lean 4 via [`elan`](https://github.com/leanprover/elan) (`leanprover/lean4:v4.37.0`).
