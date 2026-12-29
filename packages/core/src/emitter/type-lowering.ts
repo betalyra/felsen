@@ -468,11 +468,11 @@ export function typeNodeToLean(
         const elem = node.typeArguments?.[0];
         return elem ? yield* typeNodeToLean(elem, sourceFile) : "Unit";
       }
-      if (name === "Map" || name === "ReadonlyMap") {
+      if (name === "Map" || name === "ReadonlyMap" || name === "Record") {
         const k = node.typeArguments?.[0];
         const v = node.typeArguments?.[1];
-        const kLean = k ? wrapIfCompound(yield* typeNodeToLean(k, sourceFile)) : "String";
-        const vLean = v ? wrapIfCompound(yield* typeNodeToLean(v, sourceFile)) : "Unit";
+        const kLean = k ? wrapIfCompound(yield* typeNodeToLean(k, sourceFile, options)) : "String";
+        const vLean = v ? wrapIfCompound(yield* typeNodeToLean(v, sourceFile, options)) : "Unit";
         return `Std.ExtHashMap ${kLean} ${vLean}`;
       }
       if (name === "Set" || name === "ReadonlySet") {

@@ -76,20 +76,51 @@ export const tryEmitSchemaContract = Effect.fnUntraced(function* (
       }
     }
 
-    const predicates = init.arguments.flatMap((arg) => {
+    const rawPredicates = init.arguments.flatMap((arg) => {
       if (!isNamespaceCall(arg, "Schema", "check")) return [];
-      return arg.arguments.flatMap((checkArg) => {
-        if (!isNamespaceCall(checkArg, "Schema", "makeFilter")) return [];
-        const fnArg = checkArg.arguments[0];
-        if (!fnArg || !ts.isArrowFunction(fnArg) || ts.isBlock(fnArg.body)) return [];
-        const paramName = fnArg.parameters[0]?.name.getText(ctx.sourceFile) ?? "x";
-        return [{ paramName, body: fnArg.body }];
+      return arg.arguments.flatMap((checkArg): ReadonlyArray<
+        | { readonly kind: "expr"; readonly paramName: string; readonly body: ts.Expression }
+        | { readonly kind: "prop"; readonly prop: string }
+      > => {
+        if (isNamespaceCall(checkArg, "Schema", "makeFilter")) {
+          const fnArg = checkArg.arguments[0];
+          if (!fnArg || !ts.isArrowFunction(fnArg) || ts.isBlock(fnArg.body)) return [];
+          const paramName = fnArg.parameters[0]?.name.getText(ctx.sourceFile) ?? "x";
+          return [{ kind: "expr", paramName, body: fnArg.body }];
+        }
+        if (isNamespaceCall(checkArg, "Schema", "isNonEmpty")) {
+          return [{ kind: "prop", prop: "(x.length > 0)" }];
+        }
+        if (
+          (isNamespaceCall(checkArg, "Schema", "isGreaterThan") ||
+            isNamespaceCall(checkArg, "Schema", "isGreaterThanOrEqualTo") ||
+            isNamespaceCall(checkArg, "Schema", "isLessThan") ||
+            isNamespaceCall(checkArg, "Schema", "isLessThanOrEqualTo") ||
+            isNamespaceCall(checkArg, "Schema", "isMinLength") ||
+            isNamespaceCall(checkArg, "Schema", "isMaxLength")) &&
+          checkArg.arguments.length >= 1
+        ) {
+          const method = (checkArg.expression as ts.PropertyAccessExpression).name.text;
+          const boundText = checkArg.arguments[0]!.getText(ctx.sourceFile).replace(/n$/, "");
+          if (method === "isGreaterThan") return [{ kind: "prop", prop: `(x > ${boundText})` }];
+          if (method === "isGreaterThanOrEqualTo") return [{ kind: "prop", prop: `(x ≥ ${boundText})` }];
+          if (method === "isLessThan") return [{ kind: "prop", prop: `(x < ${boundText})` }];
+          if (method === "isLessThanOrEqualTo") return [{ kind: "prop", prop: `(x ≤ ${boundText})` }];
+          if (method === "isMinLength") return [{ kind: "prop", prop: `(x.length ≥ ${boundText})` }];
+          if (method === "isMaxLength") return [{ kind: "prop", prop: `(x.length ≤ ${boundText})` }];
+        }
+        return [];
       });
     });
 
-    if (predicates.length > 0) {
-      const paramName = leanIdent(predicates[0]!.paramName);
-      const propExprs = yield* Effect.forEach(predicates, (p) => emitPropExpr(p.body, ctx));
+    if (rawPredicates.length > 0) {
+      const firstExpr = rawPredicates.find((p) => p.kind === "expr");
+      const paramName = leanIdent(firstExpr ? firstExpr.paramName : "x");
+      const propExprs = yield* Effect.forEach(rawPredicates, (p) =>
+        p.kind === "expr"
+          ? emitPropExpr(p.body, ctx)
+          : Effect.succeed(paramName === "x" ? p.prop : p.prop.replace(/\bx\b/g, paramName)),
+      );
       parts.push(
         `/-- Auto-generated Lean boundary precondition from Effect \`${name}\` -/\ndef ${leanIdent(`${name}Valid`)} (${paramName} : ${baseLeanType.leanType}) : Prop :=\n  ${propExprs.join(" ∧ ")}`,
       );

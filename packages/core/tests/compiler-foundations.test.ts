@@ -306,4 +306,63 @@ export function mapStats(m: ReadonlyMap<string, bigint>, s: ReadonlySet<string>)
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("supports opt-in --feature imperative, Record<K, V>, String.replace, and Effect Schema refinements", () => {
+    const { program, sf } = createVirtualProgram(`
+export function sumPositives(xs: ReadonlyArray<bigint>): bigint {
+  let acc = 0n;
+  for (const x of xs) {
+    if (x > 0n) {
+      acc += x;
+    }
+  }
+  return acc;
+}
+
+export function lookupCount(table: Record<string, bigint>, key: string): bigint {
+  const clean = key.replace("-", "_");
+  return table.get(clean) ?? 0n;
+}
+`);
+    const checker = program.getTypeChecker();
+
+    // Default linter forbids loops & let mutation
+    const strictDiags: Array<{ rule: string }> = [];
+    lintSourceFile(sf, checker, "/virtual", strictDiags, { dialect: "vanilla" });
+    expect(strictDiags.some((d) => d.rule === "no-loops")).toBe(true);
+    expect(strictDiags.some((d) => d.rule === "no-mutation")).toBe(true);
+
+    // With `features: ["imperative"]`, bounded for...of + let mutation pass lint & lower to Id.run do
+    const impDiags: Array<{ rule: string }> = [];
+    lintSourceFile(sf, checker, "/virtual", impDiags, {
+      dialect: "vanilla",
+      features: ["imperative"],
+    });
+    expect(impDiags).toHaveLength(0);
+
+    const out = emitLeanModule(sf, checker, "Generated.ImperativeTest", {
+      preludeModule: "Felsen.Prelude",
+      preludeNamespace: "Felsen",
+      features: ["imperative"],
+    });
+    expect(out).toContain("Id.run do");
+    expect(out).toContain("Std.ExtHashMap String Int");
+    expect(out).toContain('.replace "-" "_"');
+
+    // Effect Schema built-in check refinements -> Lean Prop boundary preconditions
+    const { program: schemaProg, sf: schemaSf } = createVirtualProgram(`
+declare const Schema: any;
+export const PositivePercent = Schema.BigInt.pipe(
+  Schema.check(Schema.isGreaterThan(0n), Schema.isLessThanOrEqualTo(100n))
+);
+export const NonEmptyLabel = Schema.String.pipe(
+  Schema.check(Schema.isNonEmpty())
+);
+`);
+    const schemaOut = emitLeanModule(schemaSf, schemaProg.getTypeChecker(), "Generated.SchemaRefinements");
+    expect(schemaOut).toContain("def PositivePercentValid (x : Int) : Prop :=");
+    expect(schemaOut).toContain("(x > 0) ∧ (x ≤ 100)");
+    expect(schemaOut).toContain("def NonEmptyLabelValid (x : String) : Prop :=");
+    expect(schemaOut).toContain("(x.length > 0)");
+  });
 });

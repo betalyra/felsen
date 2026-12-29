@@ -1149,6 +1149,16 @@ export function emitExpr(
         const argLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
         return `(${recvLean}.splitOn ${argLean})`;
       }
+      if (
+        (method === "replace" || method === "replaceAll") &&
+        expr.arguments.length === 2 &&
+        ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv)) === "string"
+      ) {
+        const recvLean = yield* emitExpr(recv, ctx);
+        const fromLean = wrapArg(yield* emitExpr(expr.arguments[0]!, ctx));
+        const toLean = wrapArg(yield* emitExpr(expr.arguments[1]!, ctx));
+        return `(${recvLean}.replace ${fromLean} ${toLean})`;
+      }
       if (method === "get" && expr.arguments.length === 1) {
         const recvType = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(recv));
         const isMap =

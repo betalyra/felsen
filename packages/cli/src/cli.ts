@@ -118,7 +118,7 @@ const parseFlagsEffect = (
       if (invalid.length > 0 || requested.length === 0) {
         return Effect.fail(
           new CliUsageError({
-            message: `Invalid --feature "${value}" (supported features: float)\n${USAGE}`,
+            message: `Invalid --feature "${value}" (supported features: float, imperative)\n${USAGE}`,
           }),
         );
       }

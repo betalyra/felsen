@@ -11,6 +11,7 @@ export interface LintPlugin {
   readonly name: string;
   readonly allowedEffectImports?: ReadonlyArray<string>;
   readonly allowNumber?: boolean;
+  readonly allowImperative?: boolean;
   readonly allowClass?: (node: ts.ClassDeclaration, sourceFile: ts.SourceFile) => boolean;
   readonly checkNode?: (
     node: ts.Node,
@@ -109,6 +110,7 @@ export function lintSourceFile(
     ...(options?.plugins ?? []),
   ];
   const allowNumber = effectivePlugins.some((p) => p.allowNumber === true);
+  const allowImperative = effectivePlugins.some((p) => p.allowImperative === true);
   const allowedEffectImports = new Set(
     options?.dialect === "vanilla" ? [] : ALLOWLISTED_EFFECT_IMPORTS,
   );
@@ -178,11 +180,10 @@ export function lintSourceFile(
     }
 
     if (
-      ts.isForStatement(node) ||
-      ts.isWhileStatement(node) ||
       ts.isDoStatement(node) ||
       ts.isForInStatement(node) ||
-      ts.isForOfStatement(node)
+      (!allowImperative &&
+        (ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isForOfStatement(node)))
     ) {
       report(node, "no-loops", "Imperative loops are forbidden in verified modules.");
     }
@@ -199,14 +200,16 @@ export function lintSourceFile(
 
     if (ts.isVariableDeclarationList(node)) {
       const isConst = (node.flags & ts.NodeFlags.Const) !== 0;
-      if (!isConst) {
+      const isLet = (node.flags & ts.NodeFlags.Let) !== 0;
+      if (!isConst && !(allowImperative && isLet)) {
         report(node, "no-mutation", "Only `const` declarations are allowed in verified modules (`let` and `var` are forbidden).");
       }
     }
-    if (ts.isBinaryExpression(node) && MUTATING_BINARY_OPS.has(node.operatorToken.kind)) {
+    if (!allowImperative && ts.isBinaryExpression(node) && MUTATING_BINARY_OPS.has(node.operatorToken.kind)) {
       report(node, "no-mutation", "Assignment / mutation expressions are forbidden in verified modules.");
     }
     if (
+      !allowImperative &&
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
     ) {

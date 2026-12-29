@@ -3,7 +3,7 @@ import ts from "typescript";
 import type { LoweringPlugin } from "./emitter/types.js";
 import type { LintPlugin } from "./subset-linter.js";
 
-export type FeatureId = "float";
+export type FeatureId = "float" | "imperative";
 
 export interface LakeRequireSpec {
   readonly name: string;
@@ -14,7 +14,7 @@ export interface LakeRequireSpec {
 export interface FeatureSpec {
   readonly id: FeatureId;
   readonly description: string;
-  readonly lakeRequire: LakeRequireSpec;
+  readonly lakeRequire?: LakeRequireSpec;
   readonly lintPlugin: LintPlugin;
   readonly loweringPlugin: LoweringPlugin;
 }
@@ -79,8 +79,22 @@ export const floatFeature: FeatureSpec = {
   },
 };
 
+export const imperativeFeature: FeatureSpec = {
+  id: "imperative",
+  description:
+    "Opt-in safe imperative subset: allows bounded for/for...of/while loops and local `let` mutations lowered to Lean `Id.run do` and checked by aliasing soundness.",
+  lintPlugin: {
+    name: "feature-imperative-lint",
+    allowImperative: true,
+  },
+  loweringPlugin: {
+    name: "feature-imperative-lowering",
+  },
+};
+
 const FEATURE_REGISTRY: Readonly<Record<FeatureId, FeatureSpec>> = {
   float: floatFeature,
+  imperative: imperativeFeature,
 };
 
 export function isFeatureId(value: string): value is FeatureId {
@@ -104,7 +118,9 @@ export function resolveFeaturePlugins(features?: ReadonlyArray<FeatureId>): {
   return {
     lintPlugins: specs.map((s) => s.lintPlugin),
     loweringPlugins: specs.map((s) => s.loweringPlugin),
-    lakeRequires: specs.map((s) => s.lakeRequire),
+    lakeRequires: specs
+      .map((s) => s.lakeRequire)
+      .filter((r): r is LakeRequireSpec => r !== undefined),
   };
 }
 
