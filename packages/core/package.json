@@ -1,6 +1,6 @@
 {
   "name": "@felsen/core",
-  "version": "0.1.0-alpha.1",
+  "version": "0.2.0-alpha.1",
   "type": "module",
   "license": "MIT",
   "description": "Deterministic verifiable-subset linter, TypeScript-to-Lean 4 emitter, proof integrity checker, and incremental Lake LSP watcher",

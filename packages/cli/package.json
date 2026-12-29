@@ -1,6 +1,6 @@
 {
   "name": "@felsen/cli",
-  "version": "0.1.0-alpha.1",
+  "version": "0.2.0-alpha.1",
   "type": "module",
   "license": "MIT",
   "description": "Felsen CLI — formal verification for TypeScript and Effect-TS via Lean 4",

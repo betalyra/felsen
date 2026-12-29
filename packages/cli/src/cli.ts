@@ -22,7 +22,9 @@ import {
   loadFelsenConfig,
   loadTsProgramEffect,
   type ProofViolation,
+  registerProofRootInLakefile,
   renderInitLakefileToml,
+  renderStarterExampleFiles,
   resolveDialectEmitOptions,
   resolveFeaturePlugins,
   startWatchMode,
@@ -239,6 +241,16 @@ const runCli = Effect.fn("felsen.cli")(function* (cwd: string, argv: ReadonlyArr
         }),
       );
     }
+    const exampleTsPath = path.join(verifiedPath, "example.ts");
+    const exampleProofPath = path.join(verifiedPath, "ExampleProofs.lean");
+    if (!fs.existsSync(exampleTsPath) && !fs.existsSync(exampleProofPath)) {
+      const starter = renderStarterExampleFiles({
+        dialect: baseDialect,
+        modulePrefix: args.modulePrefix,
+      });
+      yield* writeFileIfChangedEffect(exampleTsPath, starter.tsContent);
+      yield* writeFileIfChangedEffect(exampleProofPath, starter.leanContent);
+    }
     yield* Effect.sync(() => {
       fs.mkdirSync(verifiedPath, { recursive: true });
       process.stdout.write(
@@ -246,7 +258,7 @@ const runCli = Effect.fn("felsen.cli")(function* (cwd: string, argv: ReadonlyArr
           `  - ${FELSEN_CONFIG_FILENAME}\n` +
           `  - lean-toolchain (${DEFAULT_LEAN_TOOLCHAIN})\n` +
           `  - lakefile.toml\n` +
-          `  - ${args.verifiedDir}/\n`,
+          `  - ${args.verifiedDir}/example.ts & ExampleProofs.lean\n`,
       );
     });
     return;
@@ -396,8 +408,12 @@ const runCli = Effect.fn("felsen.cli")(function* (cwd: string, argv: ReadonlyArr
     ].join("\n");
 
     yield* writeFileIfChangedEffect(proofPath, scaffoldContent);
+    const lakefilePath = path.resolve(cwd, args.lakeDir, "lakefile.toml");
+    const registered = registerProofRootInLakefile(lakefilePath, `${modulePart}Proofs`);
     yield* Effect.sync(() => {
-      process.stdout.write(`Scaffolded ${path.relative(cwd, proofPath)}\n`);
+      process.stdout.write(
+        `Scaffolded ${path.relative(cwd, proofPath)}${registered ? ` (added "${modulePart}Proofs" to lakefile.toml)` : ""}\n`,
+      );
       if (args.features.length > 0) {
         process.stdout.write(
           `\nAdd to your lakefile.toml for enabled feature(s) (${args.features.join(", ")}):\n\n${formatLakeRequiresToml(args.features)}\n`,

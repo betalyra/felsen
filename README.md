@@ -1,20 +1,38 @@
 # Felsen
 
+[![CI](https://github.com/betalyra/felsen/actions/workflows/ci.yml/badge.svg)](https://github.com/betalyra/felsen/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@felsen/cli/alpha)](https://www.npmjs.com/package/@felsen/cli)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 > **Pre-alpha / Highly Experimental:** Felsen is an early research prototype. APIs, lowering semantics, and Lean encodings will change without notice. **Do not use in production.**
 
 Formal verification for plain, annotation-free TypeScript and [Effect-TS](https://effect.website) via [Lean 4](https://lean-lang.org) (`v4.37.0`). Write normal TypeScript in `src/verified/`, keep Lean 4 proofs side-by-side in `*Proofs.lean`, and let Felsen transpile, tamper-check, and verify theorems directly in the Lean kernel (0 `sorry`, 0 `admit`, 0 custom axioms).
 
----
+```ts
+// src/verified/example.ts — plain TypeScript, zero annotations
+export function clamp(value: bigint, low: bigint, high: bigint): bigint {
+  if (value < low) return low;
+  if (value > high) return high;
+  return value;
+}
+```
 
+```lean
+-- src/verified/ExampleProofs.lean — kernel-checked Lean 4 proof
+theorem clamp_in_bounds (v lo hi : Int) (h : lo ≤ hi) :
+    lo ≤ clamp v lo hi ∧ clamp v lo hi ≤ hi := by
+  unfold clamp; split <;> try split <;> omega
+```
 
+**Vanilla TypeScript** (`wallet.ts` ↔ `WalletProofs.lean`)
 
 https://github.com/user-attachments/assets/0334f286-9a82-4bf8-9fd4-39432073ab5f
 
-
+**Effect-TS** (`ledger.ts` ↔ `LedgerProofs.lean`)
 
 https://github.com/user-attachments/assets/6b09dcd2-108b-4a05-8b61-4c5b6a7fa3c5
 
-
+---
 
 ## Quick Start
 

@@ -4,13 +4,19 @@ import path from "node:path";
 import { Effect, Schema } from "effect";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { loadFelsenConfig, renderInitLakefileToml, FELSEN_CONFIG_FILENAME } from "../src/config.js";
+import {
+  FELSEN_CONFIG_FILENAME,
+  loadFelsenConfig,
+  registerProofRootInLakefile,
+  renderInitLakefileToml,
+} from "../src/config.js";
 import {
   findCounterexample,
   formatCounterexampleDiagnostic,
   parseLeanProofFailure,
 } from "../src/counterexample.js";
 import { formatLakeRequiresToml } from "../src/features.js";
+import { scanLeanFileForForbiddenTokens } from "../src/proof-checker.js";
 import { lintSourceFile } from "../src/subset-linter.js";
 import { emitLeanModule, emitLeanModuleEffect } from "../src/ts2lean.js";
 
@@ -364,5 +370,37 @@ export const NonEmptyLabel = Schema.String.pipe(
     expect(schemaOut).toContain("(x > 0) ∧ (x ≤ 100)");
     expect(schemaOut).toContain("def NonEmptyLabelValid (x : String) : Prop :=");
     expect(schemaOut).toContain("(x.length > 0)");
+  });
+
+  it("blocks native_decide / @[implemented_by] / nested-comment escapes and auto-registers lakefile roots", () => {
+    const scan = scanLeanFileForForbiddenTokens(
+      "Bad.lean",
+      [
+        "/- outer /- nested sorry -/ still comment sorry -/",
+        "theorem t1 : 1 = 1 := by native_decide",
+        "@[implemented_by foo] def bar : Int := 0",
+      ].join("\n"),
+    );
+    expect(scan.violations.some((v) => v.reason.includes("native_decide"))).toBe(true);
+    expect(scan.violations.some((v) => v.reason.includes("implemented_by"))).toBe(true);
+    expect(scan.violations.some((v) => v.reason.includes("sorry"))).toBe(false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "felsen-roots-"));
+    try {
+      const lakePath = path.join(tmpDir, "lakefile.toml");
+      fs.writeFileSync(
+        lakePath,
+        renderInitLakefileToml({ projectName: "Demo", dialect: "effect", features: [] }),
+        "utf8",
+      );
+      expect(registerProofRootInLakefile(lakePath, "BillingProofs")).toBe(true);
+      expect(registerProofRootInLakefile(lakePath, "BillingProofs")).toBe(false);
+      const text = fs.readFileSync(lakePath, "utf8");
+      expect(text).toContain('name = "Felsen"');
+      expect(text).toContain('name = "FelsenEffect"');
+      expect(text).toContain('roots = ["ExampleProofs", "BillingProofs"]');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

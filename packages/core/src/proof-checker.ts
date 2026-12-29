@@ -18,18 +18,62 @@ export interface ProofCheckSummary {
 
 const STANDARD_LEAN_AXIOMS = new Set(["propext", "Classical.choice", "Quot.sound"]);
 
+function isAllowedAxiom(axiomName: string): boolean {
+  if (STANDARD_LEAN_AXIOMS.has(axiomName)) return true;
+  // Lean 4's built-in `Std.Tactic.BVDecide` emits a verified LRAT reflection axiom `._native.bv_decide.ax_*`
+  if (axiomName.includes("._native.bv_decide.ax_")) return true;
+  return false;
+}
+
 const FORBIDDEN_PATTERNS: ReadonlyArray<{ readonly regex: RegExp; readonly reason: string }> = [
   { regex: /\bsorry\b/, reason: "Contains forbidden `sorry` placeholder" },
   { regex: /\badmit\b/, reason: "Contains forbidden `admit` tactic" },
+  { regex: /\bnative_decide\b/, reason: "Contains forbidden `native_decide` (bypasses Lean kernel verification)" },
+  { regex: /@\[[^\]]*\b(?:implemented_by|extern)\b/, reason: "Uses `@[implemented_by]` / `@[extern]` which bypasses Lean kernel semantics" },
   { regex: /^\s*axiom\b/, reason: "Declares custom `axiom` (use a Lean `class`/`structure` + model instance instead)" },
   { regex: /\bunsafe\b/, reason: "Uses `unsafe` declaration" },
 ];
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function stripLeanComments(source: string): string {
-  // Remove block comments `/- ... -/` (non-nested) and line comments `-- ...`
-  return source
-    .replace(/\/-[\s\S]*?-\//g, (match) => match.replace(/[^\n]/g, " "))
-    .replace(/--[^\n]*/g, "");
+  // Properly handle Lean 4 nested block comments `/- ... -/` and line comments `-- ...`
+  // while preserving line numbers (`\n`).
+  let out = "";
+  let i = 0;
+  let depth = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+    if (depth === 0 && ch === "-" && next === "-") {
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "-") {
+      depth += 1;
+      out += "  ";
+      i += 2;
+      continue;
+    }
+    if (depth > 0 && ch === "-" && next === "/") {
+      depth -= 1;
+      out += "  ";
+      i += 2;
+      continue;
+    }
+    if (depth > 0) {
+      out += ch === "\n" ? "\n" : " ";
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 export function scanLeanFileForForbiddenTokens(
@@ -40,6 +84,7 @@ export function scanLeanFileForForbiddenTokens(
   const lines = cleaned.split("\n");
   const violations: Array<ProofViolation> = [];
   const theorems: Array<string> = [];
+  const nsStack: Array<string> = [];
 
   lines.forEach((line, idx) => {
     FORBIDDEN_PATTERNS.forEach(({ regex, reason }) => {
@@ -48,9 +93,21 @@ export function scanLeanFileForForbiddenTokens(
       }
     });
 
+    const nsOpen = /^\s*namespace\s+([A-Za-z0-9_.]+)/.exec(line);
+    if (nsOpen?.[1]) {
+      nsStack.push(nsOpen[1]);
+    } else {
+      const nsClose = /^\s*end\s+([A-Za-z0-9_.]+)/.exec(line);
+      if (nsClose?.[1] && nsStack.length > 0 && nsStack[nsStack.length - 1] === nsClose[1]) {
+        nsStack.pop();
+      }
+    }
+
     const thmMatch = /^\s*(?:private\s+)?(?:theorem|lemma)\s+([A-Za-z_][A-Za-z0-9_']*)/.exec(line);
     if (thmMatch?.[1]) {
-      theorems.push(thmMatch[1]);
+      const isPrivate = /^\s*private\s+/.test(line);
+      const fqName = nsStack.length > 0 ? `${nsStack.join(".")}.${thmMatch[1]}` : thmMatch[1];
+      theorems.push(isPrivate ? `__private__:${fqName}` : fqName);
     }
   });
 
@@ -81,7 +138,7 @@ export function parseAxiomCheckOutput(
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const forbiddenAxioms = axioms.filter((a) => !STANDARD_LEAN_AXIOMS.has(a));
+    const forbiddenAxioms = axioms.filter((a) => !isAllowedAxiom(a));
     if (forbiddenAxioms.length > 0) {
       results.push({ theoremName, forbiddenAxioms });
     }
@@ -127,18 +184,19 @@ export const checkProofsIntegrityEffect = Effect.fn("felsen.checkProofs")(functi
   const kernelViolations: Array<ProofViolation> = [];
   for (const scan of fileScans) {
     if (scan.theorems.length === 0) continue;
-    const content = fs.readFileSync(scan.file, "utf8");
-    const nsMatch = /^\s*namespace\s+([A-Za-z0-9_.]+)/m.exec(content);
-    const modName = path.basename(scan.file, ".lean");
-    const nsPrefix = nsMatch?.[1] ? `${nsMatch[1]}.` : "";
-    const publicTheorems = scan.theorems.filter(
-      (t) => !new RegExp(`^\\s*private\\s+(?:theorem|lemma)\\s+${t}\\b`, "m").test(content),
-    );
+    const relNoExt = path.relative(opts.lakeDir, scan.file).replace(/\.lean$/, "");
+    const dottedCandidate = relNoExt.split(path.sep).join(".");
+    const baseCandidate = path.basename(scan.file, ".lean");
+    const oleanRoot = path.join(opts.lakeDir, ".lake", "build", "lib", "lean");
+    const modName = fs.existsSync(path.join(oleanRoot, `${relNoExt}.olean`))
+      ? dottedCandidate
+      : baseCandidate;
+    const publicTheorems = scan.theorems.filter((t) => !t.startsWith("__private__:"));
     if (publicTheorems.length === 0) continue;
 
     const snippet = [
       `import ${modName}`,
-      ...publicTheorems.map((t) => `#print axioms ${nsPrefix}${t}`),
+      ...publicTheorems.map((t) => `#print axioms ${t}`),
     ].join("\n");
 
     const res = spawnSync("lake", ["env", "lean", "--stdin"], {
@@ -146,6 +204,18 @@ export const checkProofsIntegrityEffect = Effect.fn("felsen.checkProofs")(functi
       input: snippet,
       encoding: "utf8",
     });
+
+    if (res.error || res.status !== 0) {
+      const detail = res.error
+        ? res.error.message
+        : (res.stderr || res.stdout || `exit code ${res.status ?? "unknown"}`).trim();
+      kernelViolations.push({
+        file: scan.file,
+        line: 1,
+        reason: `Kernel axiom verification failed for module '${modName}' (fail-closed): ${detail}`,
+      });
+      continue;
+    }
 
     const badAxioms = parseAxiomCheckOutput(res.stdout);
     badAxioms.forEach((b) => {
@@ -215,7 +285,7 @@ export function computeTheoremCoverage(
   const covered: Array<string> = [];
   const uncovered: Array<string> = [];
   for (const sym of exportedSymbols) {
-    const re = new RegExp(`\\b${sym}\\b`);
+    const re = new RegExp(`\\b${escapeRegExp(sym)}\\b`);
     if (re.test(cleaned)) {
       covered.push(sym);
     } else {

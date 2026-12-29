@@ -9,4 +9,4 @@ path = "../../packages/core/lean"
 [[lean_lib]]
 name = "Proofs"
 srcDir = "src/verified"
-roots = ["PricingProofs", "RecursionProofs", "ExprProofs", "CrdtProofs", "FlagsProofs", "Ieee754Proofs", "ImperativeProofs"]
+roots = ["PricingProofs", "RecursionProofs", "ExprProofs", "CrdtProofs", "FlagsProofs", "Ieee754Proofs", "ImperativeProofs", "WalletProofs"]

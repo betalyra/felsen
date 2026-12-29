@@ -2,10 +2,12 @@ export { typeNodeToLean } from "./emitter/type-lowering.js";
 export { leanIdent, propertyNameText } from "./emitter/types.js";
 export {
   DEFAULT_LEAN_TOOLCHAIN,
-  loadFelsenConfig,
-  renderInitLakefileToml,
-  FELSEN_CONFIG_FILENAME,
   type FelsenConfig,
+  FELSEN_CONFIG_FILENAME,
+  loadFelsenConfig,
+  registerProofRootInLakefile,
+  renderInitLakefileToml,
+  renderStarterExampleFiles,
 } from "./config.js";
 export {
   type CounterexampleOptions,
